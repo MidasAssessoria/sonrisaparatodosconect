@@ -20,13 +20,13 @@ try {
     duenoId: process.env['SEMILLA_DUENO_ID'] || undefined,
     duenoEmail: process.env['SEMILLA_DUENO_EMAIL'] || undefined,
   });
-  const { profesionales, tramos, tratamientos, pacientes, relaciones, anamnesis } =
+  const { profesionales, tramos, tratamientos, pacientes, relaciones, anamnesis, turnos } =
     resultado.agregados;
-  const agregados = `${profesionales} profesionales, ${tramos} tramos, ${tratamientos} tratamientos, ${pacientes} pacientes, ${relaciones} vínculos y ${anamnesis} anamnesis`;
+  const agregados = `${profesionales} profesionales, ${tramos} tramos, ${tratamientos} tratamientos, ${pacientes} pacientes, ${relaciones} vínculos, ${anamnesis} anamnesis y ${turnos} turnos`;
   console.log(
     resultado.creada
       ? `Clínica de demostración creada (${resultado.clinicaId}), dueña ${resultado.duenoId}, con ${agregados}.`
-      : profesionales + tramos + tratamientos + pacientes + relaciones + anamnesis > 0
+      : profesionales + tramos + tratamientos + pacientes + relaciones + anamnesis + turnos > 0
         ? `La clínica de demostración ya existía (${resultado.clinicaId}): se completó con ${agregados}.`
         : `La clínica de demostración ya existía (${resultado.clinicaId}) y estaba completa: no se tocó nada.`,
   );

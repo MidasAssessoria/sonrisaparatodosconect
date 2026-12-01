@@ -1,5 +1,9 @@
 import {
   ACCIONES,
+  type Agenda,
+  type OpcionesAgenda,
+  type Turno,
+  type TurnoDetalle,
   anamnesisSchema,
   MODULOS,
   preguntaSchema,
@@ -266,9 +270,21 @@ export interface PedidoRegistrado {
   cabeceras: Headers;
 }
 
-/** Rutas que toda sesión puede tocar sin que cada prueba las declare. */
-const RUTAS_POR_DEFECTO: Record<string, RespuestaFalsa> = {
+/**
+ * Rutas que toda sesión puede tocar sin que cada prueba las declare. `GET /agenda` la pide Inicio
+ * (turnos de hoy) a todo rol con `agenda:ver`: por defecto responde una agenda vacía.
+ */
+const RUTAS_POR_DEFECTO: Record<string, Manejador | RespuestaFalsa> = {
   'POST /sesion/cerrar': { estado: 204 },
+  'GET /agenda': ({ url }) => ({
+    cuerpo: agendaDe({
+      desde: url.searchParams.get('desde') ?? '2026-12-01',
+      hasta: url.searchParams.get('hasta') ?? '2026-12-01',
+      horarios: [],
+      profesionales: [],
+      turnos: [],
+    }),
+  }),
 };
 
 /**
@@ -794,5 +810,218 @@ export function resumenAnamnesisDe(a: Anamnesis) {
     registradaPor: a.registradaPor,
     firmante: { nombre: a.firmante.nombre, esTutor: a.firmante.esTutor },
     alertas: a.alertasMedicas.length,
+  };
+}
+
+/* ── Agenda y turnos ──────────────────────────────────────────────────────────────────────── */
+
+export const IDS_AGENDA = {
+  acosta: uuid(901),
+  rojas: uuid(902),
+  sillon1: uuid(911),
+  sillon2: uuid(912),
+  sillonNorte: uuid(913),
+  turnoAna: uuid(921),
+  turnoLucia: uuid(922),
+  turnoMateo: uuid(923),
+  turnoNuevo: uuid(929),
+  limpieza: uuid(931),
+  conducto: uuid(932),
+};
+
+/** Día de las pruebas de agenda: martes 1 de diciembre de 2026. */
+export const DIA_AGENDA = '2026-12-01';
+/** 10:10 de Asunción (UTC−3) ese día. */
+export const AHORA_AGENDA = new Date('2026-12-01T13:10:00Z');
+
+export const ACOSTA_AGENDA = {
+  id: IDS_AGENDA.acosta,
+  nombre: 'Dra. Marta Acosta',
+  color: '#2bb5a8',
+};
+export const ROJAS_AGENDA = { id: IDS_AGENDA.rojas, nombre: 'Dr. Esteban Rojas', color: '#2e9bec' };
+
+export function turnoDe(parcial: Partial<Turno> = {}): Turno {
+  return {
+    id: IDS_AGENDA.turnoAna,
+    sedeId: IDS.sedeCentro,
+    paciente: {
+      id: IDS_PACIENTES.ana,
+      nombre: 'Ana Giménez',
+      telefono: '+595981123456',
+      conAlerta: false,
+    },
+    profesional: ACOSTA_AGENDA,
+    sillon: { id: IDS_AGENDA.sillon1, nombre: 'Sillón 1' },
+    tratamiento: { id: IDS_AGENDA.limpieza, nombre: 'Limpieza dental' },
+    // 09:00 a 09:30 de Asunción.
+    inicio: '2026-12-01T12:00:00Z',
+    fin: '2026-12-01T12:30:00Z',
+    duracionMin: 30,
+    estado: 'confirmada',
+    origen: 'recepcion',
+    nota: null,
+    cancelacion: null,
+    creadoPor: 'Lorena Fretes',
+    creadoEn: '2026-11-28T14:00:00Z',
+    ...parcial,
+  };
+}
+
+export function turnoDetalleDe(parcial: Partial<TurnoDetalle> = {}): TurnoDetalle {
+  const turno = turnoDe(parcial);
+  return {
+    ...turno,
+    estados: [
+      {
+        estadoAnterior: null,
+        estadoNuevo: 'agendada',
+        por: 'Lorena Fretes',
+        en: '2026-11-28T14:00:00Z',
+        motivo: null,
+      },
+    ],
+    alertas: [],
+    ...parcial,
+  };
+}
+
+/** Lucía, con alerta, reservó online con el Dr. Rojas de 10:00 a 11:00. */
+export const TURNO_LUCIA = turnoDe({
+  id: IDS_AGENDA.turnoLucia,
+  paciente: { id: IDS_PACIENTES.lucia, nombre: 'Lucía Benítez', telefono: null, conAlerta: true },
+  profesional: ROJAS_AGENDA,
+  sillon: { id: IDS_AGENDA.sillon2, nombre: 'Sillón 2' },
+  tratamiento: { id: IDS_AGENDA.conducto, nombre: 'Endodoncia' },
+  inicio: '2026-12-01T13:00:00Z',
+  fin: '2026-12-01T14:00:00Z',
+  duracionMin: 60,
+  estado: 'agendada',
+  origen: 'online',
+});
+
+/** Mateo con la Dra. Acosta de 17:30 a 18:00: pegado al cierre de la sede. */
+export const TURNO_MATEO = turnoDe({
+  id: IDS_AGENDA.turnoMateo,
+  paciente: { id: IDS_PACIENTES.mateo, nombre: 'Mateo Giménez', telefono: null, conAlerta: false },
+  tratamiento: null,
+  inicio: '2026-12-01T20:30:00Z',
+  fin: '2026-12-01T21:00:00Z',
+  duracionMin: 30,
+  estado: 'agendada',
+});
+
+/**
+ * Agenda de un día en Centro (08:00 a 18:00, grilla de 30 min): la Dra. Acosta atiende de 8 a 12
+ * y de 14 a 18 en el sillón 1; el Dr. Rojas de 9 a 18 en el sillón 2, con un bloqueo de 13 a 14.
+ */
+export function agendaDe(parcial: Partial<Agenda> = {}): Agenda {
+  const dia = parcial.desde ?? DIA_AGENDA;
+  return {
+    desde: dia,
+    hasta: dia,
+    horarios: [
+      {
+        sedeId: IDS.sedeCentro,
+        fecha: dia,
+        horaInicio: '08:00',
+        horaFin: '18:00',
+        intervaloMin: 30,
+      },
+    ],
+    profesionales: [
+      {
+        ...ACOSTA_AGENDA,
+        especialidad: 'Odontología general',
+        tramos: [
+          {
+            fecha: dia,
+            sedeId: IDS.sedeCentro,
+            horaInicio: '08:00',
+            horaFin: '12:00',
+            sillon: { id: IDS_AGENDA.sillon1, nombre: 'Sillón 1' },
+          },
+          {
+            fecha: dia,
+            sedeId: IDS.sedeCentro,
+            horaInicio: '14:00',
+            horaFin: '18:00',
+            sillon: { id: IDS_AGENDA.sillon1, nombre: 'Sillón 1' },
+          },
+        ],
+        bloqueos: [],
+      },
+      {
+        ...ROJAS_AGENDA,
+        especialidad: 'Endodoncia',
+        tramos: [
+          {
+            fecha: dia,
+            sedeId: IDS.sedeCentro,
+            horaInicio: '09:00',
+            horaFin: '18:00',
+            sillon: { id: IDS_AGENDA.sillon2, nombre: 'Sillón 2' },
+          },
+        ],
+        bloqueos: [{ desde: `${dia}T16:00:00Z`, hasta: `${dia}T17:00:00Z`, motivo: 'Curso' }],
+      },
+    ],
+    turnos: [turnoDe(), TURNO_LUCIA, TURNO_MATEO],
+    ...parcial,
+  };
+}
+
+export function opcionesDe(parcial: Partial<OpcionesAgenda> = {}): OpcionesAgenda {
+  return {
+    sedes: [
+      {
+        id: IDS.sedeCentro,
+        nombre: 'Centro',
+        color: null,
+        sillones: [
+          { id: IDS_AGENDA.sillon1, nombre: 'Sillón 1' },
+          { id: IDS_AGENDA.sillon2, nombre: 'Sillón 2' },
+        ],
+      },
+    ],
+    profesionales: [
+      { ...ACOSTA_AGENDA, especialidad: 'Odontología general' },
+      { ...ROJAS_AGENDA, especialidad: 'Endodoncia' },
+    ],
+    tratamientos: [
+      { id: IDS_AGENDA.limpieza, nombre: 'Limpieza dental', duracionMin: 30 },
+      { id: IDS_AGENDA.conducto, nombre: 'Endodoncia', duracionMin: 50 },
+    ],
+    ...parcial,
+  };
+}
+
+/**
+ * Simula un celular (o no) para `matchMedia`: jsdom no lo trae. Devuelve cómo restaurarlo.
+ */
+export function simularPantalla(ancho: number) {
+  const previo = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (consulta: string) => {
+      const max = /max-width:\s*(\d+)px/.exec(consulta);
+      const min = /min-width:\s*(\d+)px/.exec(consulta);
+      const coincide = (!max || ancho <= Number(max[1])) && (!min || ancho >= Number(min[1]));
+      return {
+        matches: coincide,
+        media: consulta,
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => false,
+      };
+    },
+  });
+  return () => {
+    if (previo) Object.defineProperty(window, 'matchMedia', previo);
+    else delete (window as { matchMedia?: unknown }).matchMedia;
   };
 }

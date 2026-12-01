@@ -1,5 +1,12 @@
 import {
   aceptarInvitacionSchema,
+  cambiarEstadoTurnoSchema,
+  consultaAgendaSchema,
+  consultaDisponibilidadSchema,
+  crearTurnoSchema,
+  editarTurnoSchema,
+  cancelarTurnoSchema,
+  consultaOpcionesAgendaSchema,
   bajaSchema,
   consultaBuscarSchema,
   consultaHistorialSchema,
@@ -112,6 +119,15 @@ export const ENTRADA_POR_RUTA: Record<string, EntradaRuta> = {
   'POST /pacientes/:id/anamnesis': crearAnamnesisSchema,
   'GET /pacientes/:id/anamnesis/:version': null,
   'GET /pacientes/:id/historial': null,
+
+  'GET /agenda': null,
+  'GET /agenda/opciones': null,
+  'GET /disponibilidad': null,
+  'POST /turnos': crearTurnoSchema,
+  'GET /turnos/:id': null,
+  'PATCH /turnos/:id': editarTurnoSchema,
+  'POST /turnos/:id/estado': cambiarEstadoTurnoSchema,
+  'POST /turnos/:id/cancelar': cancelarTurnoSchema,
 };
 
 /**
@@ -123,6 +139,9 @@ export const CONSULTA_POR_RUTA: Record<string, z.ZodObject> = {
   'GET /pacientes': consultaPacientesSchema,
   'GET /buscar': consultaBuscarSchema,
   'GET /pacientes/:id/historial': consultaHistorialSchema,
+  'GET /agenda': consultaAgendaSchema,
+  'GET /agenda/opciones': consultaOpcionesAgendaSchema,
+  'GET /disponibilidad': consultaDisponibilidadSchema,
 };
 
 /** Rutas públicas que igual exigen `Authorization` (contrato/personal.ts). */
@@ -160,9 +179,11 @@ function clavesDesconocidas(esquema: z.ZodType, cuerpo: unknown): string[] {
 function sedesAjenas(cuerpo: unknown, sesion: Sesion | null): string[] {
   if (!sesion || typeof cuerpo !== 'object' || cuerpo === null) return [];
   const visibles = new Set(sesion.sedes.map((s) => s.id));
-  const c = cuerpo as { sedeIds?: unknown; sedeDefectoId?: unknown };
+  const c = cuerpo as { sedeIds?: unknown; sedeDefectoId?: unknown; sedeId?: unknown };
   const lista: unknown[] = Array.isArray(c.sedeIds) ? (c.sedeIds as unknown[]) : [];
-  const pedidas = [...lista, c.sedeDefectoId].filter((s): s is string => typeof s === 'string');
+  const pedidas = [...lista, c.sedeDefectoId, c.sedeId].filter(
+    (s): s is string => typeof s === 'string',
+  );
   return [...new Set(pedidas.filter((s) => !visibles.has(s)))];
 }
 
@@ -194,6 +215,12 @@ export function problemasDelPedido(pedido: {
     const sobran = clavesDesconocidas(esquemaConsulta, valores);
     if (sobran.length)
       problemas.push(`${ruta}: parámetros que el contrato no tiene: ${sobran.join(', ')}`);
+    const ajenas = sedesAjenas(valores, pedido.sesion);
+    if (ajenas.length) {
+      problemas.push(
+        `${ruta}: sedes que quien pide no ve (la API responde 403): ${ajenas.join(', ')}`,
+      );
+    }
   }
 
   if (EXIGEN_TOKEN.has(ruta) && !pedido.cabeceras.get('authorization')) {

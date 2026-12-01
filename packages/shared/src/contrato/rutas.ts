@@ -82,6 +82,16 @@ export const RUTAS_API = [
   'POST /pacientes/:id/anamnesis ficha_clinica:crear',
   'GET /pacientes/:id/anamnesis/:version ficha_clinica:ver',
   'GET /pacientes/:id/historial pacientes:ver',
+
+  // Sprint 5 · agenda (contrato/agenda.ts): además del permiso, la sede del turno o la consulta.
+  'GET /agenda agenda:ver',
+  'GET /agenda/opciones agenda:ver',
+  'GET /disponibilidad agenda:ver',
+  'POST /turnos agenda:crear',
+  'GET /turnos/:id agenda:ver',
+  'PATCH /turnos/:id agenda:editar',
+  'POST /turnos/:id/estado agenda:editar',
+  'POST /turnos/:id/cancelar agenda:anular',
 ] as const;
 export type RutaApi = (typeof RUTAS_API)[number];
 

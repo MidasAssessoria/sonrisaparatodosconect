@@ -13,6 +13,7 @@ import {
 import type { ErrorApi as CuerpoErrorApi } from '@conecta/shared';
 import type { DatoRegistro } from '../comun/registro.js';
 import { ErrorApi, errores } from './error-api.js';
+import { MENSAJES_AGENDA_GLOBAL } from './restricciones/agenda.js';
 import { MENSAJES_ANAMNESIS_GLOBAL } from './restricciones/anamnesis.js';
 import { MENSAJES_ARCHIVOS } from './restricciones/archivos.js';
 import { MENSAJES_CATALOGOS } from './restricciones/catalogos.js';
@@ -169,6 +170,9 @@ const MENSAJES_RESTRICCION: Record<string, (error: ErrorPostgres) => ErrorApi> =
   // Sprint 4: anamnesis (0028–0030). Las rutas de anamnesis traducen antes con su contexto
   // (`errorDeAnamnesis`); esto es la red para cualquier otro camino.
   ...MENSAJES_ANAMNESIS_GLOBAL,
+  // Sprint 5: agenda (0031–0032). Las rutas de agenda traducen antes con su contexto
+  // (`errorDeAgenda`, que sabe si la sede es la de un turno); esto es la red.
+  ...MENSAJES_AGENDA_GLOBAL,
   sede_nombre_unico: () => errores.conflicto('Ya hay una sede con ese nombre. Elegí otro nombre.'),
   sillon_nombre_unico: () =>
     errores.conflicto('Esa sede ya tiene un sillón activo con ese nombre. Elegí otro nombre.'),
@@ -208,6 +212,12 @@ function traducirPostgres(error: ErrorPostgres): ErrorApi | null {
       // Una fila de otra clínica es invisible: para quien pregunta, no existe.
       if (/row-level security/i.test(error.message)) return errores.noEncontrado();
       return errores.sinPermiso('Esa operación no está permitida sobre este registro.');
+    case '55000':
+      // object_not_in_prerequisite_state: el registro no está en un estado que permita el cambio
+      // (p. ej. un turno ya atendido). Las reglas con nombre tienen su propio mensaje arriba.
+      return errores.conflicto(
+        'Ese registro ya no está en un estado que permita este cambio. Recargá la página y revisalo.',
+      );
     case '40001':
     case '40P01':
     case '55P03':

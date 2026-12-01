@@ -8,16 +8,21 @@
 import { createHash } from 'node:crypto';
 import type {
   Accion,
+  Agenda,
   AlertaManual,
   AlertaMedica,
   Anamnesis,
+  CambiarEstadoTurno,
   CrearAnamnesis,
   CrearPaciente,
+  Disponibilidad,
   EditarPaciente,
   EditarRelacion,
   EstadoMembresia,
   FILTROS_PACIENTES,
   Modulo,
+  OpcionesAgenda,
+  OrigenTurno,
   Paciente,
   PacienteResumen,
   Persona,
@@ -27,6 +32,7 @@ import type {
   TipoAlerta,
   TipoPregunta,
   TipoRelacion,
+  TurnoDetalle,
 } from '@conecta/shared';
 import { sql } from 'drizzle-orm';
 import type { TransaccionConecta } from './contexto.js';
@@ -1538,4 +1544,403 @@ export async function historialPaciente(
     })),
     siguienteCursor: rows.length > limite && ultima ? ultima.cursor : null,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Agenda (Sprint 5, migraciones 0031–0032)
+// ---------------------------------------------------------------------------------------------
+//
+// Todo corre dentro de `conContexto` (READ COMMITTED, el nivel por defecto: con REPEATABLE READ el
+// turno que choca puede no verse y `choqueDeTurno(e).turnoId` llega null). La base chequea el
+// permiso de agenda y la sede del usuario del contexto en cada función, además de la API; app_api,
+// además, solo ve en `app.turno` los turnos de sus sedes. Errores: nombre en `constraint`
+// (`RESTRICCIONES_AGENDA`) y campo del contrato en `column` (`campoDeError`); los de choque traen los
+// ids del turno que choca (`choqueDeTurno`). Ni los mensajes ni los `detail` llevan datos de
+// pacientes ni el motivo de un bloqueo (Postgres los escribe en su log).
+
+/** Datos de un turno nuevo: los de `CrearTurno` del contrato (los opcionales, con su default). */
+export interface DatosTurno {
+  pacienteId: string;
+  profesionalId: string;
+  /** ISO 8601 (o Date), en pasos de 15 minutos. */
+  inicio: string | Date;
+  duracionMin: number;
+  /** null («Todas»): la del tramo del profesional que contiene el horario. */
+  sedeId?: string | null | undefined;
+  /** null: el fijo del tramo, si lo tiene (o ninguno). */
+  sillonId?: string | null | undefined;
+  tratamientoId?: string | null | undefined;
+  nota?: string | null | undefined;
+  confirmarPacienteOcupado?: boolean | undefined;
+  /** Por defecto `recepcion`. */
+  origen?: OrigenTurno | undefined;
+}
+
+const instanteSql = (valor: string | Date) =>
+  sql`${valor instanceof Date ? valor.toISOString() : valor}::timestamptz`;
+
+/**
+ * `app.crear_turno(...)` (`agenda:crear` y sede permitida): crea un turno `agendada` y devuelve su
+ * id (el `Turno` completo: `obtenerTurno`). Valida en este orden: permiso, paciente (existe y
+ * activo), origen, nota, tratamiento, duración y paso de 15, profesional (existe y activo), sede
+ * (la dada, o la del tramo que contiene el horario), sede permitida y abierta, sillón (el dado, de
+ * esa sede y activo) y «¿cabe?» (horario de la sede ∩ tramos del profesional − bloqueos − pasado; los
+ * tramos contiguos con el mismo sillón, o sin sillón, se unen: la misma regla que
+ * `consultarDisponibilidad`). Sin sillón, el fijo del tramo. Después escribe (la exclusión
+ * decide la superposición, también con pedidos simultáneos) y avisa si el paciente ya tiene otro
+ * turno que se pisa (salvo `confirmarPacienteOcupado`).
+ * Errores: ver `RESTRICCIONES_AGENDA` (agenda_sin_permiso, sede_no_permitida, paciente_no_encontrado,
+ * turno_paciente_inactivo, turno_origen, turno_nota, turno_tratamiento_invalido, turno_duracion,
+ * turno_inicio_paso, profesional_no_encontrado, turno_profesional_inactivo, turno_sin_tramo,
+ * turno_sede_no_abierta, turno_en_el_pasado, turno_fuera_de_horario_sede, turno_fuera_de_tramo,
+ * turno_cruza_tramo, turno_en_bloqueo, turno_fuera_de_horario, turno_sillon_invalido;
+ * turno_profesional_superpuesto /
+ * turno_sillon_superpuesto / turno_paciente_ocupado con `choqueDeTurno`).
+ */
+export async function crearTurno(tx: TransaccionConecta, datos: DatosTurno): Promise<string> {
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    select app.crear_turno(
+      ${datos.pacienteId}::uuid, ${datos.profesionalId}::uuid, ${instanteSql(datos.inicio)},
+      ${datos.duracionMin}::integer, ${datos.sedeId ?? null}::uuid, ${datos.sillonId ?? null}::uuid,
+      ${datos.tratamientoId ?? null}::uuid, ${datos.nota ?? null}::text,
+      ${datos.confirmarPacienteOcupado ?? false}::boolean, ${datos.origen ?? 'recepcion'}::text) as id`);
+  return primera(rows, 'app.crear_turno').id;
+}
+
+/**
+ * Cambios de un turno (`EditarTurno` del contrato): solo las claves presentes cambian; `null` borra
+ * el tratamiento o la nota. `sillonId: null` = el sillón fijo del tramo nuevo (o ninguno).
+ */
+export interface CambiosTurno {
+  sedeId?: string | undefined;
+  profesionalId?: string | undefined;
+  tratamientoId?: string | null | undefined;
+  sillonId?: string | null | undefined;
+  inicio?: string | Date | undefined;
+  duracionMin?: number | undefined;
+  nota?: string | null | undefined;
+  confirmarPacienteOcupado?: boolean | undefined;
+}
+
+/**
+ * `app.editar_turno(turno, cambios, confirmar)` (`agenda:editar`, sede permitida: la actual y, si
+ * cambia, la nueva): mueve o corrige un turno agendado o confirmado con las mismas reglas que al
+ * crear, incluido el paciente activo (si cambian sede, profesional, inicio, duración o sillón).
+ * Sillón: `null` = el fijo del tramo nuevo (o ninguno); sin la clave, si el turno se mueve y su
+ * sillón era el fijo del tramo viejo (o no tenía), pasa al fijo del tramo nuevo; uno elegido a mano
+ * se conserva mientras siga en la misma sede. Un turno ya terminado (fin <= ahora) no cambia de
+ * sede, profesional, duración ni sillón (turno_terminado, 55000, column = el campo); sí se puede
+ * llevar a otro horario. El corte del pasado se corre al inicio solo para un turno en curso que no
+ * cambia de inicio (alargarlo, cambiarle el sillón). Mover un turno confirmado lo deja confirmado.
+ * Devuelve false si no cambió nada.
+ * Errores: los de `crearTurno` más turno_no_encontrado (P0002), turno_no_editable, turno_terminado
+ * (55000) y turno_cambios_invalidos (22023, column = la clave).
+ */
+export async function editarTurno(
+  tx: TransaccionConecta,
+  turnoId: string,
+  cambios: CambiosTurno,
+): Promise<boolean> {
+  const { confirmarPacienteOcupado, ...resto } = cambios;
+  const json: Record<string, unknown> = {};
+  for (const [clave, valor] of Object.entries(resto)) {
+    if (valor === undefined) continue;
+    json[clave] = valor instanceof Date ? valor.toISOString() : valor;
+  }
+  const { rows } = await tx.execute<{ cambio: boolean }>(sql`
+    select app.editar_turno(${turnoId}::uuid, ${JSON.stringify(json)}::jsonb,
+                            ${confirmarPacienteOcupado ?? false}::boolean) as cambio`);
+  return primera(rows, 'app.editar_turno').cambio;
+}
+
+/**
+ * `app.cambiar_estado_turno(turno, estado, motivo)` (`agenda:editar`, sede permitida): avanzar
+ * (agendada → confirmada → en sala → atendida, uno o más pasos, motivo opcional), volver atrás (con
+ * motivo de 3 a 300) o marcar `ausente` (desde agendada o confirmada, con la hora de inicio ya
+ * pasada). Devuelve false si ya estaba en ese estado (no registra nada).
+ * Errores: agenda_sin_permiso, sede_no_permitida (42501), turno_no_encontrado (P0002),
+ * turno_estado_invalido, turno_motivo, turno_retroceso_sin_motivo (22023), turno_estado_final,
+ * turno_transicion_invalida, turno_ausente_antes_de_hora (55000).
+ */
+export async function cambiarEstadoTurno(
+  tx: TransaccionConecta,
+  turnoId: string,
+  cambio: { estado: CambiarEstadoTurno['estado']; motivo?: string | null | undefined },
+): Promise<boolean> {
+  const { rows } = await tx.execute<{ cambio: boolean }>(sql`
+    select app.cambiar_estado_turno(${turnoId}::uuid, ${cambio.estado}::text,
+                                    ${cambio.motivo ?? null}::text) as cambio`);
+  return primera(rows, 'app.cambiar_estado_turno').cambio;
+}
+
+/**
+ * `app.cancelar_turno(turno, motivo)` (`agenda:anular`, sede permitida): solo agendada o
+ * confirmada; guarda quién, cuándo y el motivo (3 a 300), no borra nada y libera el hueco.
+ * Errores: agenda_sin_permiso, sede_no_permitida (42501), turno_no_encontrado (P0002),
+ * turno_cancelacion_sin_motivo (22023), turno_estado_final, turno_transicion_invalida (55000).
+ */
+export async function cancelarTurno(
+  tx: TransaccionConecta,
+  turnoId: string,
+  motivo: string,
+): Promise<boolean> {
+  const { rows } = await tx.execute<{ cambio: boolean }>(
+    sql`select app.cancelar_turno(${turnoId}::uuid, ${motivo}::text) as cambio`,
+  );
+  return primera(rows, 'app.cancelar_turno').cambio;
+}
+
+/**
+ * `app.turno_detalle(turno)` (`agenda:ver`, sede permitida): el turno con la forma de
+ * `turnoDetalleSchema`: registro de estados (del más viejo al más nuevo, `por` = nombre de quien lo
+ * cambió) y alertas del paciente (las derivadas de la anamnesis primero, después las manuales
+ * activas; vacías sin `pacientes:ver`; `detalle` solo con `ficha_clinica:ver`). `paciente.telefono`
+ * y `paciente.conAlerta` solo con `pacientes:ver` (si no, null y false).
+ * Errores: agenda_sin_permiso, sede_no_permitida (42501), turno_no_encontrado (P0002).
+ */
+export async function obtenerTurno(tx: TransaccionConecta, turnoId: string): Promise<TurnoDetalle> {
+  const { rows } = await tx.execute<{ turno: TurnoDetalle }>(
+    sql`select app.turno_detalle(${turnoId}::uuid) as turno`,
+  );
+  return primera(rows, 'app.turno_detalle').turno;
+}
+
+/**
+ * `app.agenda(desde, hasta, sede, incluir_cancelados)` (`agenda:ver`): la agenda con la forma de
+ * `agendaSchema`. Días en la zona de la clínica (`desde` y `hasta` incluidos, hasta 7 días como el
+ * contrato). Sin `sedeId`: todas las sedes permitidas. Turnos ordenados por inicio, sin los
+ * cancelados salvo `incluirCancelados` (los ausentes sí); teléfono y conAlerta del paciente solo con
+ * `pacientes:ver`. Profesionales: los activos con tramos en esas sedes esos días y los que tienen
+ * algún turno devuelto, por nombre; tramos y horarios solo de sedes abiertas; el motivo de los
+ * bloqueos solo con `personal:ver` (si no, null). Errores: agenda_sin_permiso, sede_no_permitida
+ * (42501), agenda_rango (22023).
+ */
+export async function consultarAgenda(
+  tx: TransaccionConecta,
+  consulta: {
+    desde: string;
+    hasta: string;
+    sedeId?: string | null | undefined;
+    incluirCancelados?: boolean | undefined;
+  },
+): Promise<Agenda> {
+  const { rows } = await tx.execute<{ agenda: Agenda }>(sql`
+    select app.agenda(${consulta.desde}::date, ${consulta.hasta}::date,
+                      ${consulta.sedeId ?? null}::uuid,
+                      ${consulta.incluirCancelados ?? false}::boolean) as agenda`);
+  return primera(rows, 'app.agenda').agenda;
+}
+
+/**
+ * `app.disponibilidad(...)` (`agenda:ver`): huecos libres de ese día cada 15 minutos con la forma
+ * de `disponibilidadSchema`, ordenados por inicio. La misma regla que `crearTurno` (horario de la
+ * sede ∩ tramos − bloqueos − pasado) menos los turnos activos del profesional y del sillón: el
+ * `sillonId` elegido (y entonces solo su sede) o, sin él, el fijo de cada tramo. `excluirTurnoId` no
+ * cuenta (al mover un turno; se ignora si no es de una sede permitida). Sin `sedeId`: las sedes
+ * permitidas. `ahora` cambia el corte del pasado (pruebas; por defecto, ahora). Errores:
+ * agenda_sin_permiso, sede_no_permitida (42501), agenda_rango (column fecha), turno_duracion,
+ * turno_sillon_invalido (22023).
+ */
+export async function consultarDisponibilidad(
+  tx: TransaccionConecta,
+  consulta: {
+    fecha: string;
+    duracionMin: number;
+    sedeId?: string | null | undefined;
+    profesionalId?: string | null | undefined;
+    excluirTurnoId?: string | null | undefined;
+    sillonId?: string | null | undefined;
+  },
+  opciones: { ahora?: Date | undefined } = {},
+): Promise<Disponibilidad> {
+  const { rows } = await tx.execute<{
+    profesional_id: string;
+    sede_id: string;
+    sillon_id: string | null;
+    inicio: Date | string;
+    fin: Date | string;
+  }>(sql`
+    select profesional_id, sede_id, sillon_id, inicio, fin
+    from app.disponibilidad(${consulta.fecha}::date, ${consulta.duracionMin}::integer,
+                            ${consulta.sedeId ?? null}::uuid, ${consulta.profesionalId ?? null}::uuid,
+                            ${consulta.excluirTurnoId ?? null}::uuid, ${consulta.sillonId ?? null}::uuid,
+                            ${ahoraSql(opciones.ahora)})`);
+  return {
+    huecos: rows.map((f) => ({
+      profesionalId: f.profesional_id,
+      sedeId: f.sede_id,
+      sillonId: f.sillon_id,
+      inicio: fecha(f.inicio).toISOString(),
+      fin: fecha(f.fin).toISOString(),
+    })),
+  };
+}
+
+/**
+ * Lo que el formulario de turno necesita elegir (`opcionesAgendaSchema`): las sedes permitidas y
+ * abiertas (o solo `sedeId`, si es una de ellas) con sus sillones activos, los profesionales activos
+ * y los tratamientos activos con su duración redondeada hacia arriba a 15 minutos (mínimo 15), por
+ * nombre. No exige personal:ver ni configuracion:ver (la API exige agenda:ver).
+ */
+export async function opcionesAgenda(
+  tx: TransaccionConecta,
+  consulta: { sedeId?: string | null | undefined } = {},
+): Promise<OpcionesAgenda> {
+  const { rows } = await tx.execute<{ opciones: OpcionesAgenda }>(sql`
+    select jsonb_build_object(
+      'sedes', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', s.id, 'nombre', s.nombre, 'color', s.color,
+                 'sillones', coalesce((
+                   select jsonb_agg(jsonb_build_object('id', x.id, 'nombre', x.nombre)
+                                    order by x.nombre, x.id)
+                   from app.sillon x
+                   where x.clinica_id = s.clinica_id and x.sede_id = s.id and x.activo), '[]'::jsonb))
+               order by s.nombre, s.id)
+        from app.sede s
+        where s.clinica_id = app.clinica_actual() and s.id = any (app.sedes_permitidas())
+          and s.estado = 'abierta' and s.deleted_at is null
+          and (${consulta.sedeId ?? null}::uuid is null or s.id = ${consulta.sedeId ?? null}::uuid)),
+        '[]'::jsonb),
+      'profesionales', coalesce((
+        select jsonb_agg(jsonb_build_object('id', p.id, 'nombre', p.nombre, 'color', p.color,
+                                            'especialidad', p.especialidad)
+                         order by p.nombre, p.id)
+        from app.profesional p
+        where p.clinica_id = app.clinica_actual() and p.activo), '[]'::jsonb),
+      'tratamientos', coalesce((
+        select jsonb_agg(jsonb_build_object('id', t.id, 'nombre', t.nombre,
+                                            'duracionMin', greatest(15, ((t.duracion_min + 14) / 15) * 15))
+                         order by t.nombre, t.id)
+        from app.tratamiento t
+        where t.clinica_id = app.clinica_actual() and t.activo), '[]'::jsonb)) as opciones`);
+  return primera(rows, 'opcionesAgenda').opciones;
+}
+
+/**
+ * `app.sedes_permitidas()`: ids de las sedes (no dadas de baja) donde el usuario del contexto puede
+ * operar, con el mismo criterio que el contexto de la API.
+ */
+export async function sedesPermitidas(tx: TransaccionConecta): Promise<string[]> {
+  const { rows } = await tx.execute<{ sedes: string[] }>(
+    sql`select app.sedes_permitidas() as sedes`,
+  );
+  return primera(rows, 'app.sedes_permitidas').sedes;
+}
+
+/** Los tres errores de la agenda que traen los ids del turno que choca en `detail`. */
+export const RESTRICCIONES_CHOQUE = [
+  'turno_profesional_superpuesto',
+  'turno_sillon_superpuesto',
+  'turno_paciente_ocupado',
+] as const;
+export type RestriccionChoque = (typeof RESTRICCIONES_CHOQUE)[number];
+
+/**
+ * Superposición o paciente ocupado, leído del error sin parsear texto libre: la restricción de
+ * `constraint` y los ids del turno que choca del `detail` (JSON que arma la base, solo ids).
+ */
+export interface ChoqueDeTurno {
+  restriccion: RestriccionChoque;
+  /**
+   * Mensaje de la base, listo para mostrar y sin datos de pacientes. Superposición: «Ese horario ya
+   * está ocupado: Dra. Acosta atiende de 10:00 a 10:30.», «Ese sillón ya está ocupado: Dr. Rojas
+   * atiende en Sillón 1 de 10:00 a 10:30.»; si el turno que choca es de una sede que quien pide no
+   * puede ver, sin horario ni nombres («Ese profesional ya tiene un turno a esa hora en otra
+   * sede.»). Paciente ocupado: «El paciente ya tiene otro turno a esa hora[ en otra sede]. Si querés
+   * agendarlo igual, confirmalo.».
+   */
+  mensaje: string;
+  /** Id del turno que choca. null solo si la base no llegó a verlo (transacción REPEATABLE READ). */
+  turnoId: string | null;
+  /** Su sede. */
+  sedeId: string | null;
+  /** Quien pide puede operar en esa sede (si no, no se muestra nada de ese turno). */
+  sedePermitida: boolean;
+  /** Profesional y sillón del turno que choca (solo en las de superposición). */
+  profesionalId: string | null;
+  sillonId: string | null;
+}
+
+/**
+ * Lee un error de superposición o de paciente ocupado: la restricción del campo `constraint` y los
+ * ids del `detail`. Recorre la cadena de `cause` (Drizzle envuelve el error de `pg`). null si no es
+ * uno de esos tres errores.
+ *
+ * Paciente ocupado: el 409 lleva `existente` (el otro turno) solo si `sedePermitida`. La API lo
+ * obtiene así, en la misma transacción:
+ *
+ *   try {
+ *     id = await tx.transaction((sp) => crearTurno(sp, datos)); // SAVEPOINT
+ *   } catch (error) {
+ *     const choque = choqueDeTurno(error);
+ *     if (choque?.restriccion === 'turno_paciente_ocupado' && choque.turnoId) {
+ *       // el SAVEPOINT ya se deshizo: la transacción sigue usable
+ *       const existente = choque.sedePermitida ? await obtenerTurno(tx, choque.turnoId) : null;
+ *       if (!choque.sedePermitida) await registrarAvisoPacienteOcupado(tx, choque.turnoId);
+ *       return { ocupado: choque, existente }; // confirmar la transacción y responder 409
+ *     }
+ *     throw error;
+ *   }
+ *
+ * (`obtenerTurno` devuelve el `TurnoDetalle`; para `existente` alcanza con sus campos de
+ * `turnoSchema`). El aviso de otra sede queda en auditoría solo si la transacción se confirma.
+ */
+export function choqueDeTurno(error: unknown): ChoqueDeTurno | null {
+  let actual: unknown = error;
+  for (let i = 0; i < 5 && typeof actual === 'object' && actual !== null; i++) {
+    const e = actual as {
+      constraint?: unknown;
+      detail?: unknown;
+      message?: unknown;
+      code?: unknown;
+    };
+    if (
+      typeof e.code === 'string' &&
+      typeof e.constraint === 'string' &&
+      (RESTRICCIONES_CHOQUE as readonly string[]).includes(e.constraint)
+    ) {
+      let detalle: Record<string, unknown> = {};
+      if (typeof e.detail === 'string') {
+        try {
+          const leido: unknown = JSON.parse(e.detail);
+          if (typeof leido === 'object' && leido !== null)
+            detalle = leido as Record<string, unknown>;
+        } catch {
+          detalle = {};
+        }
+      }
+      const id = (clave: string): string | null =>
+        typeof detalle[clave] === 'string' ? detalle[clave] : null;
+      return {
+        restriccion: e.constraint as RestriccionChoque,
+        mensaje: typeof e.message === 'string' ? e.message : '',
+        turnoId: id('turnoId'),
+        sedeId: id('sedeId'),
+        sedePermitida: detalle['sedePermitida'] === true,
+        profesionalId: id('profesionalId'),
+        sillonId: id('sillonId'),
+      };
+    }
+    actual = (actual as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
+/**
+ * Deja en auditoría (`ver` sobre `turno`, módulo agenda, sede del otro turno) que a quien pide se le
+ * avisó que el paciente tiene un turno en una sede que no puede ver (riesgo aceptado en el
+ * contrato). El detalle lleva solo `{ aviso: 'paciente_ocupado' }`. Llamala después de deshacer el
+ * SAVEPOINT del intento (ver `choqueDeTurno`): queda solo si la transacción se confirma.
+ */
+export async function registrarAvisoPacienteOcupado(
+  tx: TransaccionConecta,
+  turnoId: string,
+): Promise<string> {
+  return registrarEvento(tx, {
+    accion: 'ver',
+    entidad: 'turno',
+    entidadId: turnoId,
+    detalle: { aviso: 'paciente_ocupado' },
+  });
 }

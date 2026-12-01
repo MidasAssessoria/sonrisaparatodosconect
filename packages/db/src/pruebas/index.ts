@@ -15,6 +15,12 @@ export {
   type UrlsDeBanco,
 } from './banco.js';
 export {
+  crearAgendaDePrueba,
+  crearBloqueoDePrueba,
+  crearHorarioSedeDePrueba,
+  crearTramoDePrueba,
+  crearTurnoDePrueba,
+  type AgendaDePrueba,
   crearAlertaDePrueba,
   crearAnamnesisDePrueba,
   crearArchivoDePrueba,

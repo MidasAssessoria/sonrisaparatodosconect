@@ -57,6 +57,9 @@ export interface DatosClinica extends ClinicaDePrueba {
   alertaMedicaId: string;
   anamnesisVigenteId: string;
   firmaArchivoId: string;
+  /** Turno de pacienteId con el profesional en la sede (mañana), y su primer registro de estado. */
+  turnoId: string;
+  turnoEstadoId: string;
 }
 
 export async function poblarClinica(admin: pg.Pool): Promise<DatosClinica> {
@@ -214,8 +217,24 @@ export async function poblarClinica(admin: pg.Pool): Promise<DatosClinica> {
         'select id from app.anamnesis_vigente where anamnesis_id = $1',
         [anamnesisId],
       );
+      const turnoId = await valor<string>(
+        c,
+        `insert into app.turno (clinica_id, sede_id, paciente_id, profesional_id, sillon_id, inicio,
+                                duracion_min)
+         values ($1, $2, $3, $4, $5,
+                 date_bin('15 minutes', now() + interval '1 day', timestamptz '2000-01-01 00:00:00+00'), 30)
+         returning id`,
+        [clinica.clinicaId, sedeId, pacientes[0], profesionalId, sillonId],
+      );
+      const turnoEstadoId = await valor<string>(
+        c,
+        'select id from app.turno_estado_log where turno_id = $1',
+        [turnoId],
+      );
       return {
         ...clinica,
+        turnoId,
+        turnoEstadoId,
         anamnesisVigenteId,
         preguntaId,
         anamnesisId,
@@ -587,6 +606,23 @@ export const CASOS: CasoTabla[] = [
     id: (d) => d.anamnesisVigenteId,
     editar: null,
     baja: 'con_alerta = false',
+    insertar: null,
+    referenciarAjena: null,
+  },
+  // 0031–0032: app_api solo lee; escriben app.crear_turno y compañía (ver test/agenda*.test.ts).
+  {
+    tabla: 'turno',
+    id: (d) => d.turnoId,
+    editar: null,
+    baja: null,
+    insertar: null,
+    referenciarAjena: null,
+  },
+  {
+    tabla: 'turno_estado_log',
+    id: (d) => d.turnoEstadoId,
+    editar: null,
+    baja: null,
     insertar: null,
     referenciarAjena: null,
   },

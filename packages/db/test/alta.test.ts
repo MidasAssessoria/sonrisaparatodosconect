@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ACCIONES, MODULOS, ROLES_SISTEMA } from '@conecta/shared';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import { DEMO, migrar, sembrarDemo } from '../src/index.js';
+import { DEMO, migrar, sembrarDemo, TURNOS_DEMO } from '../src/index.js';
 import { crearBaseVacia, crearClinicaDePrueba } from '../src/pruebas/index.js';
 import { enTransaccion, intentar, nuevoPool, urls, valor } from './ayudas.js';
 
@@ -185,6 +185,7 @@ describe('semilla de desarrollo', () => {
         pacientes: 6,
         relaciones: 1,
         anamnesis: 2,
+        turnos: TURNOS_DEMO,
       },
     });
     const segunda = await sembrarDemo(admin);
@@ -199,6 +200,7 @@ describe('semilla de desarrollo', () => {
         pacientes: 0,
         relaciones: 0,
         anamnesis: 0,
+        turnos: 0,
       },
     });
 
@@ -317,6 +319,7 @@ describe('semilla de desarrollo', () => {
           pacientes: 6,
           relaciones: 1,
           anamnesis: 2,
+          turnos: TURNOS_DEMO,
         },
       });
       expect((await sembrarDemo(pool)).agregados).toEqual({
@@ -326,6 +329,7 @@ describe('semilla de desarrollo', () => {
         pacientes: 0,
         relaciones: 0,
         anamnesis: 0,
+        turnos: 0,
       });
       await enTransaccion(pool, { clinica: DEMO.clinicaId, usuario: DEMO.duenoId }, async (c) => {
         await esperarDemoCompleta(c);
@@ -436,4 +440,46 @@ async function esperarDemoCompleta(c: pg.ClientBase): Promise<void> {
   expect(await valor(c, 'select ci from app.paciente where id = $1', [DEMO.pacientes.ana])).toBe(
     '4123456',
   );
+  // Sprint 5: turnos de esta semana y la siguiente (lunes a sábado) en las dos sedes, en el sillón
+  // 1 de cada una, dentro de los tramos, con el registro de estados completo.
+  const turnos = await c.query<{
+    sedes: number;
+    dias: number;
+    fuera_de_tramo: number;
+    sin_sillon: number;
+    estados_sin_registro: number;
+    primer_dia: string;
+    ultimo_dia: string;
+    lunes: string;
+  }>(
+    `select count(distinct t.sede_id)::int as sedes,
+            count(distinct (t.inicio at time zone 'America/Asuncion')::date)::int as dias,
+            count(*) filter (where not exists (
+              select 1 from app.profesional_disponibilidad d
+              where d.profesional_id = t.profesional_id and d.sede_id = t.sede_id and d.activo
+                and d.dia_semana = extract(dow from t.inicio at time zone 'America/Asuncion')
+                and (t.inicio at time zone 'America/Asuncion')::time >= d.hora_inicio
+                and (upper(t.rango) at time zone 'America/Asuncion')::time <= d.hora_fin))::int as fuera_de_tramo,
+            count(*) filter (where t.sillon_id is null)::int as sin_sillon,
+            count(*) filter (where t.estado is distinct from (
+              select l.estado_nuevo from app.turno_estado_log l where l.turno_id = t.id
+              order by l.cambiado_en desc, l.id desc limit 1))::int as estados_sin_registro,
+            to_char(min((t.inicio at time zone 'America/Asuncion')::date), 'YYYY-MM-DD') as primer_dia,
+            to_char(max((t.inicio at time zone 'America/Asuncion')::date), 'YYYY-MM-DD') as ultimo_dia,
+            to_char(app.hoy_clinica() - (extract(isodow from app.hoy_clinica())::int - 1), 'YYYY-MM-DD') as lunes
+     from app.turno t`,
+  );
+  const t = turnos.rows[0]!;
+  expect(t).toMatchObject({
+    sedes: 2,
+    dias: 12,
+    fuera_de_tramo: 0,
+    sin_sillon: 0,
+    estados_sin_registro: 0,
+  });
+  expect(t.primer_dia).toBe(t.lunes);
+  expect(await valor(c, 'select count(*)::int from app.turno')).toBe(TURNOS_DEMO);
+  // Hay de todo: agendados o confirmados por delante, y (salvo un lunes a primera hora) atendidos.
+  const estados = await c.query<{ estado: string }>('select distinct estado from app.turno');
+  expect(estados.rows.length).toBeGreaterThanOrEqual(3);
 }

@@ -22,6 +22,7 @@ export type Puede = (m: Modulo, a: Accion) => boolean;
 
 export const MODULOS_WEB: readonly ModuloWeb[] = [
   { id: 'inicio', modulo: 'inicio', icono: 'inicio', ruta: '/' },
+  { id: 'agenda', modulo: 'agenda', icono: 'agenda', ruta: '/agenda' },
   { id: 'pacientes', modulo: 'pacientes', icono: 'pacientes', ruta: '/pacientes' },
   { id: 'sedes', modulo: 'sedes', icono: 'sede', ruta: '/sedes' },
   {

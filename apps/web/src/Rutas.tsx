@@ -53,6 +53,9 @@ const DetalleProfesional = lazy(() =>
     default: m.DetalleProfesional,
   })),
 );
+const Agenda = lazy(() =>
+  import('./paginas/agenda/Agenda.js').then((m) => ({ default: m.Agenda })),
+);
 const ListaPacientes = lazy(() =>
   import('./paginas/pacientes/ListaPacientes.js').then((m) => ({ default: m.ListaPacientes })),
 );
@@ -205,6 +208,14 @@ export function Rutas() {
             <Suspense fallback={<Esqueleto filas={4} etiqueta={t.comun.cargando} />}>
               <Routes>
                 <Route path="/" element={<RutaRaiz />} />
+                <Route
+                  path="/agenda"
+                  element={
+                    <RutaModulo modulo="agenda">
+                      <Agenda />
+                    </RutaModulo>
+                  }
+                />
                 <Route
                   path="/pacientes"
                   element={

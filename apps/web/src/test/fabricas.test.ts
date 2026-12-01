@@ -136,3 +136,49 @@ describe('fetch falso: rutas del Sprint 4', () => {
     ]);
   });
 });
+
+describe('fetch falso: rutas del Sprint 5 (agenda)', () => {
+  it('valida la consulta de la agenda y de la disponibilidad', async () => {
+    const f = crearFetchFalso({
+      'GET /agenda': { cuerpo: {} },
+      'GET /disponibilidad': { cuerpo: { huecos: [] } },
+    });
+    await f.fetch('/api/v1/agenda?desde=2026-12-01&hasta=2026-12-09');
+    expect(tomarPedidosInvalidos().some((i) => i.includes('una semana'))).toBe(true);
+    await f.fetch('/api/v1/disponibilidad?fecha=2026-12-01&duracionMin=40');
+    expect(tomarPedidosInvalidos().some((i) => i.includes('15 minutos'))).toBe(true);
+    await f.fetch('/api/v1/agenda?desde=2026-11-30&hasta=2026-12-06');
+    await f.fetch('/api/v1/disponibilidad?fecha=2026-12-01&duracionMin=45');
+    expect(tomarPedidosInvalidos()).toEqual([]);
+  });
+
+  it('una sede que quien pide no ve, en la consulta o en el cuerpo, falla como en la API', async () => {
+    const f = crearFetchFalso({
+      'GET /sesion': { cuerpo: sesionDe() },
+      'GET /agenda': { cuerpo: {} },
+      'POST /turnos': { estado: 201, cuerpo: {} },
+    });
+    await pedir(f.fetch, 'GET', '/sesion');
+    await f.fetch(
+      `/api/v1/agenda?desde=2026-12-01&hasta=2026-12-01&sedeId=${IDS_PERSONAL.sedeOculta}`,
+    );
+    expect(tomarPedidosInvalidos()[0]).toContain(IDS_PERSONAL.sedeOculta);
+    await pedir(f.fetch, 'POST', '/turnos', {
+      sedeId: IDS_PERSONAL.sedeOculta,
+      pacienteId: IDS.usuario,
+      profesionalId: IDS.usuario,
+      inicio: '2026-12-01T12:00:00Z',
+      duracionMin: 30,
+    });
+    expect(tomarPedidosInvalidos()[0]).toContain(IDS_PERSONAL.sedeOculta);
+    // «Todas»: sin sede, pasa.
+    await pedir(f.fetch, 'POST', '/turnos', {
+      sedeId: null,
+      pacienteId: IDS.usuario,
+      profesionalId: IDS.usuario,
+      inicio: '2026-12-01T12:00:00Z',
+      duracionMin: 30,
+    });
+    expect(tomarPedidosInvalidos()).toEqual([]);
+  });
+});

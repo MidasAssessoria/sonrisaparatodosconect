@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AgendaModule } from './agenda/agenda.module.js';
 import { AnamnesisModule } from './anamnesis/anamnesis.module.js';
 import { ArchivosModule } from './archivos/archivos.module.js';
 import { AuditoriaModule } from './auditoria/auditoria.module.js';
@@ -28,6 +29,7 @@ import { SesionModule } from './sesion/sesion.module.js';
     ArchivosModule,
     PacientesModule,
     AnamnesisModule,
+    AgendaModule,
   ],
 })
 export class AppModule {}
