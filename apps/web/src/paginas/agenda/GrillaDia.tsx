@@ -1,9 +1,18 @@
 import type { Turno } from '@conecta/shared';
 import { Icono } from '@conecta/ui';
-import type { CSSProperties } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
 import { useTextos } from '../../i18n/idioma.js';
 import { ChipEstadoTurno, ChipOnline } from './estados.js';
-import { alto, arriba, PX_POR_MINUTO, type ColumnaDia, type Dia, type Hueco } from './grilla.js';
+import {
+  alto,
+  arriba,
+  estiloCarril,
+  PX_POR_MINUTO,
+  type ColumnaDia,
+  type Dia,
+  type Hueco,
+  type TurnoEnGrilla,
+} from './grilla.js';
 import { minutosATexto, minutosDelDia } from './tiempo.js';
 
 export interface PropsGrilla {
@@ -23,6 +32,11 @@ export interface PropsGrilla {
 /**
  * Agenda del día: una columna por profesional con sus tramos, bloqueos y turnos sobre una grilla
  * con el intervalo de la sede. Los huecos libres son botones (no dependen del hover).
+ *
+ * La grilla es su propio contenedor de scroll en los dos ejes (con alto máximo): así la cabecera
+ * de profesionales queda fija arriba (`sticky` dentro de ese contenedor) y la columna de horas
+ * fija a la izquierda, aunque haya muchos profesionales. Al abrir el día de hoy se desplaza hasta
+ * la hora actual.
  */
 export function GrillaDia({
   dia,
@@ -38,13 +52,30 @@ export function GrillaDia({
   const altoTotal = alto(dia.inicio, dia.fin);
   const horas: number[] = [];
   for (let m = Math.ceil(dia.inicio / 60) * 60; m < dia.fin; m += 60) horas.push(m);
+  const refGrilla = useRef<HTMLDivElement>(null);
+  const enRango = ahoraMin !== null && ahoraMin >= dia.inicio && ahoraMin <= dia.fin;
+  const topAhora = enRango ? arriba(dia, ahoraMin) : null;
+  useEffect(() => {
+    // Solo al abrir: después, la persona decide dónde mirar.
+    if (refGrilla.current && topAhora !== null) {
+      refGrilla.current.scrollTop = Math.max(0, topAhora - 2 * 60 * PX_POR_MINUTO);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const estilo = {
     '--w-alto-renglon': `${dia.intervalo * PX_POR_MINUTO}px`,
     '--w-columnas': columnas.length,
   } as CSSProperties;
 
   return (
-    <div className="w-grilla" style={estilo}>
+    <div
+      ref={refGrilla}
+      className="w-grilla"
+      style={estilo}
+      role="region"
+      aria-label={t.grillaDia}
+      tabIndex={0}
+    >
       <div className="w-grilla__cabecera">
         <span className="w-grilla__esquina" aria-hidden="true" />
         {columnas.map((c) => (
@@ -111,18 +142,21 @@ export function GrillaDia({
                 style={{ top: arriba(dia, b.desde), height: alto(b.desde, b.hasta) }}
               >
                 <Icono nombre="candado" tamano={16} />
-                <span>{t.bloqueado(b.motivo)}</span>
+                <span>{b.motivo ? t.bloqueado(b.motivo) : t.noDisponible}</span>
               </div>
             ))}
             {puedeCrear
               ? c.huecos.map((h) => (
                   <button
-                    key={`hueco-${h.renglon}`}
+                    key={`hueco-${h.bloque}`}
                     type="button"
                     className="w-grilla__hueco"
+                    data-carril={h.carril}
                     style={{
-                      top: arriba(dia, h.renglon),
-                      height: dia.intervalo * PX_POR_MINUTO,
+                      top: arriba(dia, h.bloque),
+                      height: dia.pasoHueco * PX_POR_MINUTO,
+                      ...estiloCarril(h.carril),
+                      zIndex: 1,
                     }}
                     aria-label={t.huecoLibre(c.profesional.nombre, minutosATexto(h.inicio))}
                     onClick={() => onHueco(c, h)}
@@ -145,8 +179,8 @@ export function GrillaDia({
             ))}
           </section>
         ))}
-        {ahoraMin !== null && ahoraMin >= dia.inicio && ahoraMin <= dia.fin ? (
-          <div className="w-grilla__ahora" style={{ top: arriba(dia, ahoraMin) }} role="note">
+        {topAhora !== null && ahoraMin !== null ? (
+          <div className="w-grilla__ahora" style={{ top: topAhora }} role="note">
             <span className="w-grilla__ahora-texto">{t.ahora(minutosATexto(ahoraMin))}</span>
           </div>
         ) : null}
@@ -163,7 +197,7 @@ function BloqueTurno({
   zona,
   onTurno,
 }: {
-  turno: Turno;
+  turno: TurnoEnGrilla;
   top: number;
   height: number;
   nombreSede: ((id: string) => string) | null;
@@ -177,7 +211,14 @@ function BloqueTurno({
     <button
       type="button"
       className={`w-turno w-turno--${turno.estado.replace(' ', '-')}`}
-      style={{ top, height }}
+      data-carril={turno.carril}
+      style={{
+        top,
+        height,
+        ...estiloCarril(turno.carril),
+        // Lo inactivo en carril lateral queda arriba (no tapa nada); lo activo, sobre el hueco.
+        zIndex: turno.carril === 'lateral' ? 3 : 2,
+      }}
       aria-label={[
         t.turnoAria(turno.paciente.nombre, desde, hasta, t.estados[turno.estado]),
         turno.tratamiento?.nombre,

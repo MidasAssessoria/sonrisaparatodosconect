@@ -572,6 +572,8 @@ export const es = {
     horario: 'Horario',
     fueraDeHorario: 'Fuera de horario',
     bloqueado: (motivo: string) => `Bloqueado: ${motivo}`,
+    noDisponible: 'No disponible',
+    grillaDia: 'Agenda del día',
     huecoLibre: (profesional: string, hora: string) => `Agendar con ${profesional} a las ${hora}`,
     profesionalVisible: 'Profesional',
     sinProfesionales: 'Nadie atiende este día.',

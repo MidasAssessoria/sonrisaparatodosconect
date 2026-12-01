@@ -42,9 +42,19 @@
   border: 1px solid var(--borde);
   border-radius: var(--radio-tarjeta);
   box-shadow: var(--sombra-1);
-  /* Con muchos profesionales en escritorio, la grilla se desplaza adentro (nunca la página). */
-  overflow-x: auto;
+  /*
+   * La grilla es su propio contenedor de scroll en los dos ejes, con alto máximo: así la cabecera
+   * (sticky arriba) y las horas (sticky a la izquierda) quedan fijas. Con muchos profesionales en
+   * escritorio se desplaza adentro, nunca la página.
+   */
+  overflow: auto;
   max-width: 100%;
+  max-height: max(420px, calc(100dvh - 240px));
+  overscroll-behavior: contain;
+}
+.w-grilla:focus-visible {
+  outline: 3px solid var(--foco);
+  outline-offset: 2px;
 }
 .w-grilla__cabecera,
 .w-grilla__cuerpo {
@@ -61,7 +71,7 @@
 .w-grilla__cabecera {
   position: sticky;
   top: 0;
-  z-index: 3;
+  z-index: 6;
   background: var(--blanco);
   border-bottom: 1px solid var(--borde);
 }
@@ -83,7 +93,16 @@
   position: relative;
 }
 .w-grilla__horas {
-  position: relative;
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  background: var(--blanco);
+}
+.w-grilla__esquina {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--blanco);
 }
 .w-grilla__hora {
   position: absolute;
@@ -128,9 +147,6 @@
 }
 .w-grilla__hueco {
   position: absolute;
-  left: 2px;
-  right: 2px;
-  z-index: 1;
   display: flex;
   align-items: flex-start;
   gap: var(--espacio-1);
@@ -157,7 +173,7 @@
   position: absolute;
   left: 48px;
   right: 0;
-  z-index: 4;
+  z-index: 5;
   border-top: 2px solid var(--coral-texto);
   pointer-events: none;
 }
@@ -180,9 +196,6 @@
 /* ---------- Turno en la grilla ---------- */
 .w-turno {
   position: absolute;
-  left: 4px;
-  right: 4px;
-  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -201,7 +214,6 @@
 .w-turno:focus-visible {
   outline: 3px solid var(--foco);
   outline-offset: 2px;
-  z-index: 5;
 }
 .w-turno--cancelada,
 .w-turno--ausente {

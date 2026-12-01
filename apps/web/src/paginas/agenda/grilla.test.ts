@@ -92,7 +92,7 @@ describe('agenda: cuentas de la grilla del día', () => {
       ],
     });
     const dia = armarDia(agenda, DIA_AGENDA, ZONA, AYER);
-    const h = dia.columnas[0]!.huecos.find((x) => x.renglon === 8 * 60)!;
+    const h = dia.columnas[0]!.huecos.find((x) => x.bloque === 8 * 60)!;
     expect(h.inicio).toBe(8 * 60 + 15);
   });
 
@@ -100,6 +100,77 @@ describe('agenda: cuentas de la grilla del día', () => {
     const agenda = agendaDe({ turnos: [turnoDe({ estado: 'ausente' })] });
     const dia = armarDia(agenda, DIA_AGENDA, ZONA, AYER);
     expect(dia.columnas[0]!.huecos.map((h) => h.inicio)).toContain(9 * 60);
+  });
+
+  it('un turno inactivo no tapa al activo del mismo horario ni al hueco que liberó (en cualquier orden)', () => {
+    const ausente = turnoDe({ estado: 'ausente' });
+    const activo = turnoDe({
+      id: IDS_AGENDA.turnoNuevo,
+      paciente: {
+        id: IDS_AGENDA.turnoNuevo,
+        nombre: 'Rosa Duarte',
+        telefono: null,
+        conAlerta: false,
+      },
+    });
+    for (const turnos of [
+      [ausente, activo],
+      [activo, ausente],
+    ]) {
+      const dia = armarDia(agendaDe({ turnos }), DIA_AGENDA, ZONA, AYER);
+      const col = dia.columnas[0]!;
+      expect(col.turnos.find((t) => t.id === activo.id)!.carril).toBe('principal');
+      expect(col.turnos.find((t) => t.id === ausente.id)!.carril).toBe('lateral');
+    }
+    // Solo el ausente: el hueco de las 9:00 queda libre y en el carril principal.
+    const dia = armarDia(agendaDe({ turnos: [ausente] }), DIA_AGENDA, ZONA, AYER);
+    const col = dia.columnas[0]!;
+    expect(col.huecos.find((h) => h.bloque === 9 * 60)).toMatchObject({
+      inicio: 9 * 60,
+      carril: 'principal',
+    });
+    expect(col.turnos[0]!.carril).toBe('lateral');
+    // Sin nada encima, todo a lo ancho.
+    expect(col.huecos.find((h) => h.bloque === 8 * 60)!.carril).toBe('completo');
+  });
+
+  it('con un intervalo que no es múltiplo de 15, los huecos igual empiezan en pasos de 15', () => {
+    const agenda = agendaDe({ turnos: [] });
+    agenda.horarios = agenda.horarios.map((h) => ({ ...h, intervaloMin: 20 }));
+    const dia = armarDia(agenda, DIA_AGENDA, ZONA, AYER);
+    expect(dia.intervalo).toBe(20);
+    expect(dia.pasoHueco).toBe(15);
+    const inicios = dia.columnas[0]!.huecos.map((h) => h.inicio);
+    expect(inicios.length).toBeGreaterThan(0);
+    expect(inicios.every((m) => m % 15 === 0)).toBe(true);
+    expect(inicios.slice(0, 3)).toEqual([8 * 60, 8 * 60 + 15, 8 * 60 + 30]);
+  });
+
+  it('un tramo más largo que el horario de la sede se recorta: sin huecos fuera de horario', () => {
+    const agenda = agendaDe({ turnos: [] });
+    agenda.profesionales = [
+      {
+        ...agenda.profesionales[0]!,
+        tramos: [
+          {
+            fecha: DIA_AGENDA,
+            sedeId: IDS.sedeCentro,
+            horaInicio: '07:00',
+            horaFin: '19:00',
+            sillon: null,
+          },
+        ],
+      },
+    ];
+    const dia = armarDia(agenda, DIA_AGENDA, ZONA, AYER);
+    const col = dia.columnas[0]!;
+    const inicios = col.huecos.map((h) => h.inicio);
+    expect(Math.min(...inicios)).toBe(8 * 60);
+    expect(Math.max(...inicios)).toBe(17 * 60 + 30);
+    expect(col.fuera).toEqual([
+      { desde: 7 * 60, hasta: 8 * 60 },
+      { desde: 18 * 60, hasta: 19 * 60 },
+    ]);
   });
 
   it('sin horario ese día: la sede no abre', () => {

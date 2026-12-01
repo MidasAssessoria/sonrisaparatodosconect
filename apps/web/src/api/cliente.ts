@@ -215,6 +215,8 @@ export interface ConsultaDisponibilidadWeb {
   profesionalId?: string | undefined;
   /** Al mover: ese turno no cuenta como ocupado. */
   excluirTurnoId?: string | undefined;
+  /** Sillón elegido a mano: también resta sus turnos. */
+  sillonId?: string | undefined;
 }
 
 /**
@@ -786,6 +788,7 @@ export function crearClienteApi(opciones: OpcionesClienteApi) {
             sedeId: c.sedeId,
             profesionalId: c.profesionalId,
             excluirTurnoId: c.excluirTurnoId,
+            sillonId: c.sillonId,
           })}`,
           esquema: disponibilidadSchema,
         }),

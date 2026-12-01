@@ -28,21 +28,31 @@ export interface Franja {
   hasta: number;
 }
 
+/**
+ * Carril horizontal dentro de la columna. Un turno que no ocupa lugar (ausente, cancelado) nunca
+ * tapa a uno activo ni al hueco que liberó: si se pisan, el inactivo va en un carril lateral
+ * angosto y lo activo (turno o hueco) en el principal; si no se pisa con nada, ancho completo.
+ */
+export type Carril = 'completo' | 'principal' | 'lateral';
+
 export interface Hueco {
-  /** Minuto en que empieza el primer paso libre del renglón. */
+  /** Minuto en que empieza el primer paso libre del bloque (siempre múltiplo de 15). */
   inicio: number;
-  /** Renglón de la grilla donde se dibuja el botón. */
-  renglon: number;
+  /** Bloque de la grilla donde se dibuja el botón (`pasoHueco` minutos). */
+  bloque: number;
   sedeId: string;
   sillonId: string | null;
+  carril: Carril;
 }
+
+export type TurnoEnGrilla = Turno & { desde: number; hasta: number; carril: Carril };
 
 export interface ColumnaDia {
   profesional: ProfesionalAgenda;
   tramos: (TramoAgenda & { desde: number; hasta: number })[];
   fuera: Franja[];
-  bloqueos: (Franja & { motivo: string })[];
-  turnos: (Turno & { desde: number; hasta: number })[];
+  bloqueos: (Franja & { motivo: string | null })[];
+  turnos: TurnoEnGrilla[];
   huecos: Hueco[];
 }
 
@@ -50,6 +60,11 @@ export interface Dia {
   inicio: number;
   fin: number;
   intervalo: number;
+  /**
+   * Alto (en minutos) de cada botón de hueco: el intervalo si es múltiplo de 15; si no (10, 20…),
+   * 15, para que todo hueco empiece en un paso que el formulario acepta.
+   */
+  pasoHueco: number;
   /** ¿Algún horario de sede abre ese día? */
   abierto: boolean;
   columnas: ColumnaDia[];
@@ -113,10 +128,28 @@ export function armarDia(agenda: Agenda, dia: string, zona: string, ahora: Date)
 
   const desdeAhora = inicioTramoEnCurso(ahora);
 
+  const pasoHueco = intervalo % PASO_MIN === 0 ? intervalo : PASO_MIN;
+  const primerBloque = Math.ceil(inicio / PASO_MIN) * PASO_MIN;
+  /** Horario de cada sede ese día (una sede puede abrir en dos tramos). */
+  const horarioDe = (sedeId: string): Franja[] =>
+    horarios
+      .filter((h) => h.sedeId === sedeId)
+      .map((h) => ({ desde: horaAMinutos(h.horaInicio), hasta: horaAMinutos(h.horaFin) }));
+
   const columnas: ColumnaDia[] = agenda.profesionales
     .map((profesional) => {
       const tramos = tramosPorProfesional.get(profesional.id) ?? [];
-      const turnos = turnosDelDia.filter((t) => t.profesional.id === profesional.id);
+      // Lo que de verdad se puede agendar: el tramo recortado con el horario de su sede.
+      const atiende = tramos.flatMap((t) =>
+        horarioDe(t.sedeId)
+          .map((h) => ({
+            desde: Math.max(t.desde, h.desde),
+            hasta: Math.min(t.hasta, h.hasta),
+            sedeId: t.sedeId,
+            sillonId: t.sillon?.id ?? null,
+          }))
+          .filter((f) => f.hasta > f.desde),
+      );
       const bloqueos = profesional.bloqueos
         .map((b) => ({
           desde: Math.max(inicio, minutosDesdeDia(b.desde, dia, zona)),
@@ -124,31 +157,60 @@ export function armarDia(agenda: Agenda, dia: string, zona: string, ahora: Date)
           motivo: b.motivo,
         }))
         .filter((b) => b.hasta > b.desde);
-      const fuera = complemento(inicio, fin, tramos);
-      const ocupados: Franja[] = [...bloqueos, ...turnos.filter((t) => ocupaLugar(t.estado))];
+      const fuera = complemento(inicio, fin, atiende);
+      const delProfesional = turnosDelDia.filter((t) => t.profesional.id === profesional.id);
+      const activos = delProfesional.filter((t) => ocupaLugar(t.estado));
+      const inactivos = delProfesional.filter((t) => !ocupaLugar(t.estado));
+      const ocupados: Franja[] = [...bloqueos, ...activos];
+      const pisaInactivo = (f: Franja) => inactivos.some((i) => solapa(i, f));
 
       const huecos: Hueco[] = [];
-      for (let renglon = inicio; renglon < fin; renglon += intervalo) {
-        for (let m = renglon; m < renglon + intervalo; m += PASO_MIN) {
+      for (let bloque = primerBloque; bloque < fin; bloque += pasoHueco) {
+        for (let m = bloque; m < bloque + pasoHueco; m += PASO_MIN) {
           const paso = { desde: m, hasta: m + PASO_MIN };
-          const tramo = tramos.find((t) => t.desde <= paso.desde && t.hasta >= paso.hasta);
-          if (!tramo) continue;
+          const franja = atiende.find((t) => t.desde <= paso.desde && t.hasta >= paso.hasta);
+          if (!franja) continue;
           if (ocupados.some((o) => solapa(o, paso))) continue;
           if (Date.parse(instanteDe(dia, m, zona)) < desdeAhora) continue;
           huecos.push({
             inicio: m,
-            renglon,
-            sedeId: tramo.sedeId,
-            sillonId: tramo.sillon?.id ?? null,
+            bloque,
+            sedeId: franja.sedeId,
+            sillonId: franja.sillonId,
+            carril: pisaInactivo({ desde: bloque, hasta: bloque + pasoHueco })
+              ? 'principal'
+              : 'completo',
           });
           break;
         }
       }
+      const bloquesHueco = huecos.map((h) => ({ desde: h.bloque, hasta: h.bloque + pasoHueco }));
+      const turnos: TurnoEnGrilla[] = delProfesional.map((t) => {
+        let carril: Carril = 'completo';
+        if (ocupaLugar(t.estado)) {
+          if (pisaInactivo(t)) carril = 'principal';
+        } else if ([...activos, ...bloquesHueco].some((o) => solapa(o, t))) {
+          carril = 'lateral';
+        }
+        return { ...t, carril };
+      });
       return { profesional, tramos, fuera, bloqueos, turnos, huecos };
     })
     .filter((c) => c.tramos.length > 0 || c.turnos.length > 0);
 
-  return { inicio, fin, intervalo, abierto: horarios.length > 0, columnas };
+  return { inicio, fin, intervalo, pasoHueco, abierto: horarios.length > 0, columnas };
+}
+
+/** Lado izquierdo y derecho de cada carril, en el estilo del elemento. */
+export function estiloCarril(carril: Carril): { left: string; right: string } {
+  switch (carril) {
+    case 'principal':
+      return { left: '4px', right: '38%' };
+    case 'lateral':
+      return { left: '64%', right: '4px' };
+    default:
+      return { left: '4px', right: '4px' };
+  }
 }
 
 /** Posición vertical (px) de un minuto del día en la grilla. */

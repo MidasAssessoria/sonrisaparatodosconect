@@ -71,6 +71,11 @@ interface Valores {
   fecha: string;
   hora: string;
   sillonId: string;
+  /**
+   * ¿La persona eligió el sillón a mano? Al mover, sin tocarlo no se manda la clave (la API lo
+   * ajusta sola al tramo nuevo); `null` («El del profesional») = el fijo del tramo nuevo.
+   */
+  sillonTocado: boolean;
   nota: string;
 }
 
@@ -86,6 +91,7 @@ function valoresIniciales(m: ModoFormulario, sedeActiva: string | null, zona: st
       fecha: diaDe(t.inicio, zona),
       hora: minutosAHora(minutosDelDia(t.inicio, zona)),
       sillonId: t.sillon?.id ?? '',
+      sillonTocado: false,
       nota: t.nota ?? '',
     };
   }
@@ -99,6 +105,7 @@ function valoresIniciales(m: ModoFormulario, sedeActiva: string | null, zona: st
     fecha: i.fecha,
     hora: i.hora ?? '',
     sillonId: i.sillonId ?? '',
+    sillonTocado: false,
     nota: '',
   };
 }
@@ -168,6 +175,8 @@ export function FormularioTurno({
           profesionalId: v.profesionalId,
           ...(v.sedeId ? { sedeId: v.sedeId } : {}),
           ...(modo.modo === 'mover' ? { excluirTurnoId: modo.turno.id } : {}),
+          // Un sillón elegido a mano también resta sus turnos (si no, se dice «libre» y llega 409).
+          ...(v.sedeId && v.sillonTocado && v.sillonId ? { sillonId: v.sillonId } : {}),
         }
       : null;
   const disponibilidad = useDisponibilidad(consulta);
@@ -229,7 +238,8 @@ export function FormularioTurno({
         if (v.sedeId && v.sedeId !== o.sedeId) cambios.sedeId = v.sedeId;
         if ((v.tratamientoId || null) !== (o.tratamiento?.id ?? null))
           cambios.tratamientoId = v.tratamientoId || null;
-        if ((v.sillonId || null) !== (o.sillon?.id ?? null)) cambios.sillonId = v.sillonId || null;
+        if (v.sillonTocado && (v.sillonId || null) !== (o.sillon?.id ?? null))
+          cambios.sillonId = v.sillonId || null;
         if (Date.parse(inicio) !== Date.parse(o.inicio)) cambios.inicio = inicio;
         if (v.duracion !== o.duracionMin) cambios.duracionMin = v.duracion;
         if ((v.nota.trim() || null) !== (o.nota ?? null)) cambios.nota = v.nota.trim() || null;
@@ -336,7 +346,7 @@ export function FormularioTurno({
             ...sedes.map((s) => ({ valor: s.id, texto: s.nombre })),
           ]}
           ayuda={v.sedeId ? undefined : t.sedeDeducidaAyuda}
-          onChange={(e) => cambiar({ sedeId: e.target.value, sillonId: '' })}
+          onChange={(e) => cambiar({ sedeId: e.target.value, sillonId: '', sillonTocado: false })}
           error={errores.sede}
         />
 
@@ -447,7 +457,7 @@ export function FormularioTurno({
             ...(sedeElegida?.sillones ?? []).map((s) => ({ valor: s.id, texto: s.nombre })),
           ]}
           ayuda={sedeElegida ? undefined : t.sillonSinSede}
-          onChange={(e) => cambiar({ sillonId: e.target.value })}
+          onChange={(e) => cambiar({ sillonId: e.target.value, sillonTocado: true })}
           error={errores.sillon}
         />
 

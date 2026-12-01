@@ -1,5 +1,5 @@
 import type { CrearTurno, TurnoDetalle } from '@conecta/shared';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ACOSTA_AGENDA,
@@ -801,5 +801,156 @@ describe('Agenda: semana y celular', () => {
     } finally {
       restaurar();
     }
+  });
+});
+
+describe('Agenda: tras las revisiones', () => {
+  const SEDES_DOS = opcionesDe({
+    sedes: [
+      ...opcionesDe().sedes,
+      {
+        id: IDS.sedeNorte,
+        nombre: 'Norte',
+        color: null,
+        sillones: [{ id: IDS_AGENDA.sillonNorte, nombre: 'Sillón Norte' }],
+      },
+    ],
+  });
+
+  it('mover: sin tocar el sillón no se manda la clave; «El del profesional» elegido manda null', async () => {
+    // Son las 7:00: el turno de Ana (9:00) todavía no pasó.
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    const f = montar(
+      rutasAgenda({
+        'GET /agenda/opciones': { cuerpo: SEDES_DOS },
+        'GET /turnos/:id': { cuerpo: turnoDetalleDe() },
+        'PATCH /turnos/:id': { cuerpo: turnoDe() },
+      }),
+      '/agenda',
+      RECEPCION,
+    );
+    const patches = () => pedidosA(f.pedidos, 'PATCH', /\/turnos\//).map((p) => p.cuerpo);
+    const mover = async () => {
+      const hoja = within(await screen.findByRole('dialog', { name: 'Ana Giménez' }));
+      fireEvent.click(await hoja.findByRole('button', { name: 'Mover' }));
+      return within(await screen.findByRole('dialog', { name: 'Mover turno' }));
+    };
+    await abrirTurno(/^Ana Giménez, 9:00 a 9:30/);
+
+    // Cambiar de sede: el sillón se ajusta solo (sin la clave).
+    let form = await mover();
+    expect(form.getByLabelText(/^Sillón/)).toHaveValue(IDS_AGENDA.sillon1);
+    fireEvent.change(form.getByLabelText(/^Sede/), { target: { value: IDS.sedeNorte } });
+    expect(form.getByLabelText(/^Sillón/)).toHaveValue('');
+    fireEvent.click(form.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]).toEqual({ sedeId: IDS.sedeNorte });
+
+    // Cambiar de profesional: tampoco.
+    form = await mover();
+    fireEvent.change(form.getByLabelText(/^Profesional/), { target: { value: IDS_AGENDA.rojas } });
+    fireEvent.click(form.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(patches()).toHaveLength(2));
+    expect(patches()[1]).toEqual({ profesionalId: IDS_AGENDA.rojas });
+
+    // Elegir «El del profesional» a mano, con otro sillón antes: null (el fijo del tramo).
+    form = await mover();
+    fireEvent.change(form.getByLabelText(/^Sillón/), { target: { value: '' } });
+    fireEvent.click(form.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(patches()).toHaveLength(3));
+    expect(patches()[2]).toEqual({ sillonId: null });
+
+    // Elegir otro sillón a mano: ese.
+    form = await mover();
+    fireEvent.change(form.getByLabelText(/^Sillón/), { target: { value: IDS_AGENDA.sillon2 } });
+    fireEvent.click(form.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() => expect(patches()).toHaveLength(4));
+    expect(patches()[3]).toEqual({ sillonId: IDS_AGENDA.sillon2 });
+  });
+
+  it('con un sillón elegido a mano, la disponibilidad lo resta (`sillonId`)', async () => {
+    const f = montar(rutasAgenda(), '/agenda', RECEPCION);
+    await grilla();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Agendar con Dr. Esteban Rojas a las 14:00' }),
+    );
+    const form = within(await screen.findByRole('dialog', { name: 'Nuevo turno' }));
+    const consultas = () => pedidosA(f.pedidos, 'GET', /\/disponibilidad$/);
+    await waitFor(() => expect(consultas()).not.toHaveLength(0));
+    expect(consultas()[0]!.url.searchParams.has('sillonId')).toBe(false);
+    fireEvent.change(form.getByLabelText(/^Sillón/), { target: { value: IDS_AGENDA.sillon1 } });
+    await waitFor(() =>
+      expect(consultas().at(-1)!.url.searchParams.get('sillonId')).toBe(IDS_AGENDA.sillon1),
+    );
+  });
+
+  it('un ausente no tapa al turno activo del mismo horario ni al hueco liberado', async () => {
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    const ausente = turnoDe({ estado: 'ausente' });
+    const rosa = turnoDe({
+      id: IDS_AGENDA.turnoNuevo,
+      paciente: {
+        id: IDS_AGENDA.turnoNuevo,
+        nombre: 'Rosa Duarte',
+        telefono: null,
+        conAlerta: false,
+      },
+    });
+    for (const turnos of [
+      [ausente, rosa],
+      [rosa, ausente],
+    ]) {
+      montar(
+        rutasAgenda({ 'GET /agenda': { cuerpo: agendaDe({ turnos }) } }),
+        '/agenda',
+        RECEPCION,
+      );
+      const acosta = within(await grilla());
+      const activo = acosta.getByRole('button', { name: /^Rosa Duarte, 9:00 a 9:30/ });
+      const inactivo = acosta.getByRole('button', { name: /^Ana Giménez, 9:00 a 9:30, Ausente/ });
+      expect(activo).toHaveStyle({ left: '4px', right: '38%' });
+      expect(inactivo).toHaveStyle({ left: '64%', right: '4px' });
+      cleanup();
+    }
+
+    // Solo el ausente: el hueco de las 9:00 se puede tocar, al lado.
+    montar(
+      rutasAgenda({ 'GET /agenda': { cuerpo: agendaDe({ turnos: [ausente] }) } }),
+      '/agenda',
+      RECEPCION,
+    );
+    const acosta = within(await grilla());
+    const hueco = acosta.getByRole('button', { name: 'Agendar con Dra. Marta Acosta a las 9:00' });
+    expect(hueco).toHaveStyle({ left: '4px', right: '38%', zIndex: '1' });
+    expect(acosta.getByRole('button', { name: /^Ana Giménez, 9:00 a 9:30, Ausente/ })).toHaveStyle({
+      left: '64%',
+      zIndex: '3',
+    });
+    fireEvent.click(hueco);
+    const form = within(await screen.findByRole('dialog', { name: 'Nuevo turno' }));
+    expect(form.getByLabelText(/^Hora(?!rios)/)).toHaveValue('09:00');
+  });
+
+  it('un bloqueo sin motivo (sin personal:ver) dice «No disponible»', async () => {
+    const agenda = agendaDe();
+    agenda.profesionales[1]!.bloqueos = [
+      { desde: '2026-12-01T16:00:00Z', hasta: '2026-12-01T17:00:00Z', motivo: null },
+    ];
+    montar(rutasAgenda({ 'GET /agenda': { cuerpo: agenda } }), '/agenda', RECEPCION);
+    const rojas = within(
+      await screen.findByRole('region', { name: 'Turnos de Dr. Esteban Rojas' }),
+    );
+    expect(rojas.getByText('No disponible')).toBeInTheDocument();
+    expect(rojas.queryByText(/Bloqueado/)).toBeNull();
+  });
+
+  it('la grilla es su propio contenedor de scroll (cabecera fija) y se puede enfocar', async () => {
+    montar(rutasAgenda(), '/agenda', RECEPCION);
+    await grilla();
+    const contenedor = screen.getByRole('region', { name: 'Agenda del día' });
+    expect(contenedor).toHaveAttribute('tabindex', '0');
+    expect(contenedor).toContainElement(
+      screen.getByText('Dra. Marta Acosta', { selector: 'span' }),
+    );
   });
 });

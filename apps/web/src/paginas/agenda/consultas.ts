@@ -59,6 +59,7 @@ export function useDisponibilidad(
     sedeId?: string | undefined;
     profesionalId?: string | undefined;
     excluirTurnoId?: string | undefined;
+    sillonId?: string | undefined;
   } | null,
 ) {
   const { api, sesion } = useSesionLista();
