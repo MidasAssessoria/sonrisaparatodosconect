@@ -60,7 +60,7 @@ function resumir(resultados: PromiseSettledResult<string>[]): Resumen {
         }
         e = x.cause;
       }
-      resumen.choques.push({ restriccion: choque.restriccion, turnoId: choque.turno?.id ?? null, codigo });
+      resumen.choques.push({ restriccion: choque.restriccion, turnoId: choque.turnoId, codigo });
     } else {
       resumen.otros.push(r.reason);
     }
@@ -193,6 +193,8 @@ describe(`${PEDIDOS} pedidos simultáneos`, () => {
             inicio: new Date(base + i * 15 * 60_000),
             duracionMin: 60,
             sedeId: A.sedeId,
+            // Los pacientes pueden tener turnos de las pruebas de arriba: no es lo que se prueba.
+            confirmarPacienteOcupado: true,
           }),
         ),
       ),
@@ -225,6 +227,7 @@ describe(`${PEDIDOS} pedidos simultáneos`, () => {
       inicio,
       duracionMin: 30,
       sedeId: A.sedeId,
+      confirmarPacienteOcupado: true,
     });
     const ocupado = await enA((tx) => crearTurno(tx, datos(pacientes[0]!)));
     const antes = pacientes
@@ -255,18 +258,25 @@ describe(`${PEDIDOS} pedidos simultáneos`, () => {
           profesionalId,
           inicio: await enAsuncion(admin, D, hora),
           duracionMin: 30,
+          // Los pacientes ya tienen turnos de las pruebas de arriba: no es lo que se prueba acá.
+          confirmarPacienteOcupado: true,
           sedeId: A.sedeId,
         }),
       );
     const turnos = await Promise.all(
-      ['07:00', '08:00', '09:00', '10:00', '11:00', '12:00'].map((hora, i) =>
+      // Antes de las 12:00: a esa hora este profesional pudo ganar la carrera del sillón.
+      ['06:00', '07:00', '08:00', '09:00', '10:00', '11:00'].map((hora, i) =>
         crear(hora, pacientes[i]!),
       ),
     );
     const destino = await enAsuncion(admin, D, '15:00');
     const r = resumir(
       await Promise.allSettled(
-        turnos.map((id) => enA((tx) => editarTurno(tx, id, { inicio: destino })).then(() => id)),
+        turnos.map((id) =>
+          enA((tx) =>
+            editarTurno(tx, id, { inicio: destino, confirmarPacienteOcupado: true }),
+          ).then(() => id),
+        ),
       ),
     );
     expect(r.otros).toEqual([]);

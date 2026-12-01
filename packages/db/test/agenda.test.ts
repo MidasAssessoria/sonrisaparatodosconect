@@ -148,26 +148,24 @@ describe('crear turnos', () => {
         campo: 'inicio',
       });
       const choque = choqueDeTurno(f.error);
-      expect(choque?.restriccion).toBe('turno_profesional_superpuesto');
-      expect(choque?.existente).toBeNull();
-      expect(choque).toMatchObject({ sedeId: A.sedeId, sedePermitida: true });
-      expect(choque?.turno).toMatchObject({
+      expect(choque).toMatchObject({
+        restriccion: 'turno_profesional_superpuesto',
         sedeId: A.sedeId,
-        profesional: { id: A.profesionalId, nombre: 'Dra. Acosta' },
-        sillon: null,
+        sedePermitida: true,
+        profesionalId: A.profesionalId,
+        sillonId: null,
       });
       // Choca con el primero que encuentra en orden de inicio.
-      expect(choque?.turno?.horaFin).toMatch(/^1[01]:[03]0$/);
+      expect(f.mensaje).toMatch(/^Ese horario ya está ocupado: Dra\. Acosta atiende de 1[01]:[03]0 a 1[01]:[03]0\.$/);
     }
     const f = await fallo(crear('11:15', pacientes[3]!));
     expect(f.mensaje).toBe('Ese horario ya está ocupado: Dra. Acosta atiende de 11:00 a 11:30.');
-    expect(choqueDeTurno(f.error)?.turno).toMatchObject({
-      id: primero,
-      horaInicio: '11:00',
-      horaFin: '11:30',
-      inicio: await enD('11:00'),
-      fin: await enD('11:30'),
-    });
+    // El detail lleva solo ids: nada del paciente ni del horario.
+    const detalle = (f.error as { cause?: { detail?: string } }).cause?.detail ?? '';
+    expect(Object.keys(JSON.parse(detalle) as object).sort()).toEqual(
+      ['profesionalId', 'restriccion', 'sedeId', 'sedePermitida', 'sillonId', 'turnoId'].sort(),
+    );
+    expect(choqueDeTurno(f.error)?.turnoId).toBe(primero);
   });
 
   it('el sillón no se pisa aunque atiendan profesionales distintos', async () => {
@@ -208,7 +206,7 @@ describe('crear turnos', () => {
       campo: 'sillonId',
       mensaje: 'Ese sillón ya está ocupado: Dra. Acosta atiende en Sillón 1 de 12:00 a 12:30.',
     });
-    expect(choqueDeTurno(f.error)?.turno?.sillon).toEqual({ id: A.sillonId, nombre: 'Sillón 1' });
+    expect(choqueDeTurno(f.error)).toMatchObject({ sillonId: A.sillonId, sedePermitida: true });
     // Sin sillón, el otro profesional sí puede atender a esa hora.
     await enA(async (tx) =>
       crearTurno(tx, {

@@ -3,6 +3,7 @@
  * cierre, tramo partido, día sin horario, sede próxima o cerrada, bloqueo de un minuto), que crear y
  * la disponibilidad no diverjan, «no en el pasado» con la hora real y la zona de Asunción.
  */
+import { randomUUID } from 'node:crypto';
 import { agendaSchema } from '@conecta/shared';
 import { sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -10,6 +11,7 @@ import {
   consultarAgenda,
   consultarDisponibilidad,
   crearTurno,
+  obtenerTurno,
   type TransaccionConecta,
 } from '../src/index.js';
 import {
@@ -25,7 +27,7 @@ import {
   type AgendaDePrueba,
 } from '../src/pruebas/index.js';
 import { como, enAsuncion, fallo, proximoDia, seCrea, sumarDias } from './agenda-ayudas.js';
-import { nuevoPool, urls } from './ayudas.js';
+import { enTransaccion, nuevoPool, urls } from './ayudas.js';
 
 const admin = nuevoPool(urls().urlAdmin);
 const api = nuevoPool(urls().urlApi);
@@ -164,7 +166,9 @@ describe('bordes de horario', () => {
   it('un bloqueo que toca un solo minuto impide el turno; pegado al bloqueo, sí', async () => {
     const f = await fallo(intentar(L, '09:00', 30));
     expect(f).toMatchObject({ codigo: '22023', restriccion: 'turno_en_bloqueo', campo: 'inicio' });
-    expect(f.mensaje).toContain('(Llamada con el laboratorio)');
+    // El motivo no va en el mensaje (puede ser una licencia médica; el mensaje queda en el log).
+    expect(f.mensaje).toMatch(/^Dr\. Partido tiene la agenda bloqueada de \d\d\/\d\d 09:29 a \d\d\/\d\d 09:30\.$/);
+    expect(f.mensaje).not.toContain('laboratorio');
     await intentar(L, '09:30', 30);
     await intentar(L, '08:15', 15);
     const huecos = await enS((tx) =>
@@ -291,6 +295,189 @@ describe('bordes de horario', () => {
       return distintos;
     });
     expect(diferencias).toEqual([]);
+  });
+});
+
+describe('tramos contiguos y sillones', () => {
+  let clinicaId: string;
+  let dueno: string;
+  let sede: string;
+  let sillon1: string;
+  let sillon2: string;
+  let unido: string;
+  let partido: string;
+  let paciente: string;
+  let M: string;
+  const enC = <T>(fn: (tx: TransaccionConecta) => Promise<T>) => como(api, clinicaId, dueno, fn);
+  const turnoDe = (profesionalId: string, hora: string, duracionMin: number, extra = {}) =>
+    enAsuncion(admin, M, hora).then((inicio) =>
+      enC((tx) =>
+        crearTurno(tx, {
+          pacienteId: paciente,
+          profesionalId,
+          inicio,
+          duracionMin,
+          sedeId: sede,
+          confirmarPacienteOcupado: true,
+          ...extra,
+        }),
+      ),
+    );
+
+  beforeAll(async () => {
+    const A = await crearAgendaDePrueba(admin, { desde: '07:00', hasta: '20:00' });
+    clinicaId = A.clinica.clinicaId;
+    dueno = A.clinica.duenoId;
+    sede = A.sedeId;
+    sillon1 = A.sillonId;
+    paciente = A.pacienteId;
+    M = await proximoDia(admin, 3);
+    sillon2 = await enTransaccion(
+      admin,
+      { clinica: clinicaId },
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `insert into app.sillon (clinica_id, sede_id, nombre) values ($1, $2, 'Sillón 2') returning id`,
+            [clinicaId, sede],
+          )
+        ).rows[0]!.id,
+      { confirmar: true },
+    );
+    // «unido»: 08–12 y 12–16 con el mismo sillón fijo. «partido»: 08–12 con el 1 y 12–16 con el 2.
+    ({ profesionalId: unido } = await crearProfesionalDePrueba(admin, { clinicaId }));
+    ({ profesionalId: partido } = await crearProfesionalDePrueba(admin, {
+      clinicaId,
+      nombre: 'Dra. Partida',
+    }));
+    for (const [profesional, sillonTarde] of [
+      [unido, sillon1],
+      [partido, sillon2],
+    ] as const) {
+      await crearTramoDePrueba(admin, {
+        clinicaId,
+        profesionalId: profesional,
+        sedeId: sede,
+        dias: [3],
+        desde: '08:00',
+        hasta: '12:00',
+        sillonId: sillon1,
+      });
+      await crearTramoDePrueba(admin, {
+        clinicaId,
+        profesionalId: profesional,
+        sedeId: sede,
+        dias: [3],
+        desde: '12:00',
+        hasta: '16:00',
+        sillonId: sillonTarde,
+      });
+    }
+  });
+
+  it('dos tramos contiguos con el mismo sillón se unen: un turno de 11:30 a 12:30 cabe', async () => {
+    const id = await turnoDe(unido, '11:30', 60);
+    expect((await enC((tx) => obtenerTurno(tx, id))).sillon?.id).toBe(sillon1);
+  });
+
+  it('con otro sillón fijo en cada tramo no se unen: «cruza el cambio de tramo»; eligiendo el sillón, sí', async () => {
+    const f = await fallo(turnoDe(partido, '11:45', 30));
+    expect(f).toMatchObject({ codigo: '22023', restriccion: 'turno_cruza_tramo', campo: 'inicio' });
+    expect(f.mensaje).toContain('cruza el cambio de tramo de las 12:00');
+    const id = await turnoDe(partido, '11:45', 30, { sillonId: sillon2 });
+    expect((await enC((tx) => obtenerTurno(tx, id))).sillon?.id).toBe(sillon2);
+  });
+
+  it('disponibilidad con sillón elegido resta los turnos de ese sillón', async () => {
+    // El Sillón 2 está ocupado de 11:45 a 12:15 (turno de «partido»). Un profesional sin sillón fijo
+    // y sin turnos: con el Sillón 2 elegido no tiene esos horarios; sin elegir, sí.
+    const { profesionalId: libre } = await crearProfesionalDePrueba(admin, { clinicaId });
+    await crearTramoDePrueba(admin, {
+      clinicaId,
+      profesionalId: libre,
+      sedeId: sede,
+      dias: [3],
+      desde: '08:00',
+      hasta: '16:00',
+    });
+    const conSillon = await enC((tx) =>
+      consultarDisponibilidad(tx, { fecha: M, duracionMin: 30, profesionalId: libre, sillonId: sillon2 }),
+    );
+    const inicios = conSillon.huecos.map((h) => h.inicio);
+    expect(conSillon.huecos.every((h) => h.sillonId === sillon2)).toBe(true);
+    expect(inicios).toContain(await enAsuncion(admin, M, '11:15'));
+    for (const hora of ['11:30', '11:45', '12:00']) {
+      expect(inicios).not.toContain(await enAsuncion(admin, M, hora));
+    }
+    expect(inicios).toContain(await enAsuncion(admin, M, '12:15'));
+    const sinSillon = await enC((tx) =>
+      consultarDisponibilidad(tx, { fecha: M, duracionMin: 30, profesionalId: libre }),
+    );
+    expect(sinSillon.huecos.map((h) => h.inicio)).toContain(await enAsuncion(admin, M, '11:45'));
+    expect(sinSillon.huecos.every((h) => h.sillonId === null)).toBe(true);
+    // Un sillón de otra sede o inexistente: error en su campo.
+    const { sillonId: ajeno } = await crearSedeDePrueba(admin, clinicaId);
+    for (const sillonId of [ajeno, randomUUID()]) {
+      expect(
+        await fallo(
+          enC((tx) =>
+            consultarDisponibilidad(tx, { fecha: M, duracionMin: 30, sedeId: sede, sillonId }),
+          ),
+        ),
+      ).toMatchObject({ restriccion: 'turno_sillon_invalido', campo: 'sillonId' });
+    }
+  });
+
+  it('crear y la disponibilidad no divergen con sillón fijo, elegido o ninguno', async () => {
+    const medianoche = Date.parse(await enAsuncion(admin, M, '00:00'));
+    // Más turnos para que haya choques por sillón y por profesional.
+    await turnoDe(unido, '14:00', 45, { sillonId: sillon2 });
+    await turnoDe(partido, '09:00', 30);
+    const { profesionalId: sinSillon } = await crearProfesionalDePrueba(admin, { clinicaId });
+    await crearTramoDePrueba(admin, {
+      clinicaId,
+      profesionalId: sinSillon,
+      sedeId: sede,
+      dias: [3],
+      desde: '09:00',
+      hasta: '13:00',
+    });
+    const casos: [string, string, string | null][] = [
+      ['fijo (unido)', unido, null],
+      ['fijo (partido)', partido, null],
+      ['elegido 1 (partido)', partido, sillon1],
+      ['elegido 2 (unido)', unido, sillon2],
+      ['ninguno', sinSillon, null],
+      ['ninguno con elegido', sinSillon, sillon2],
+    ];
+    for (const [caso, profesionalId, sillonId] of casos) {
+      const diferencias = await enC(async (tx) => {
+        const disponibles = await consultarDisponibilidad(tx, {
+          fecha: M,
+          duracionMin: 30,
+          sedeId: sede,
+          profesionalId,
+          sillonId,
+        });
+        const libres = new Set(disponibles.huecos.map((h) => h.inicio));
+        const distintos: string[] = [];
+        for (let minuto = 6 * 60; minuto < 18 * 60; minuto += 15) {
+          const inicio = new Date(medianoche + minuto * 60_000).toISOString();
+          const creado = await seCrea(tx, {
+            pacienteId: paciente,
+            profesionalId,
+            inicio,
+            duracionMin: 30,
+            sedeId: sede,
+            sillonId,
+            confirmarPacienteOcupado: true,
+          });
+          if (creado !== libres.has(inicio)) distintos.push(`${inicio}: crear ${String(creado)}`);
+        }
+        return distintos;
+      });
+      expect({ caso, diferencias }).toEqual({ caso, diferencias: [] });
+    }
   });
 });
 

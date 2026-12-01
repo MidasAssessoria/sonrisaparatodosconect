@@ -38,6 +38,15 @@
 --     para que pasar un turno a «cancelada» quede como «anular» (se cancela con agenda:anular).
 --   * app_api: solo SELECT en las dos tablas. Toda escritura pasa por las funciones de 0032, que
 --     aplican las reglas (horario, permisos, sede, estados): la API no las puede saltear.
+--   * SEDE EN LA BASE: app_api solo ve los turnos de sus sedes. Políticas RESTRICTIVAS para app_api
+--     (turno_sede_permitida, turno_estado_log_sede_permitida): sede_id en app.sedes_permitidas(); el
+--     registro de estados, si su turno se ve. No alcanzan a las funciones SECURITY DEFINER de 0032
+--     (corren como el dueño de las tablas): esas ven toda la clínica, que hace falta para los choques
+--     con otras sedes, y filtran por sede ellas mismas.
+--   * app.sedes_permitidas() / app.sede_permitida(sede): las sedes donde opera el usuario del
+--     contexto. Mismo criterio que la API (resolvedor-contexto) y que app.alcance_sedes (0015): sedes
+--     no dadas de baja; todas si su rol tiene todas_las_sedes; si no, las de usuario_sede activo más
+--     su sede por defecto. Membresía activa en una clínica activa.
 --   * Índices: (clinica_id, sede_id, inicio) para la agenda de una sede, (clinica_id, paciente_id,
 --     inicio) para «paciente ocupado» y la ficha, (clinica_id, profesional_id, inicio) y
 --     (clinica_id, sillon_id, inicio) para los turnos de un profesional o de un sillón en un día
@@ -56,6 +65,39 @@ CREATE OR REPLACE FUNCTION app.rango_turno(p_inicio timestamptz, p_duracion_min 
   RETURN pg_catalog.tstzrange(p_inicio, p_inicio + pg_catalog.make_interval(mins => p_duracion_min), '[)');
 COMMENT ON FUNCTION app.rango_turno(timestamptz, integer) IS
   'Rango [inicio, inicio + duración) de un turno (columna generada turno.rango y reglas de la agenda).';
+
+-- ---------------------------------------------------------------------------------------------
+-- Sedes del usuario del contexto
+-- ---------------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION app.sedes_permitidas() RETURNS uuid[]
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT COALESCE(pg_catalog.array_agg(s.id ORDER BY s.id), '{}'::uuid[])
+  FROM app.membresia m
+  JOIN app.rol r ON r.clinica_id = m.clinica_id AND r.id = m.rol_id
+  JOIN app.clinica c ON c.id = m.clinica_id AND c.activo
+  JOIN app.sede s ON s.clinica_id = m.clinica_id AND s.deleted_at IS NULL
+  WHERE m.clinica_id = app.clinica_actual() AND m.usuario_id = app.usuario_actual()
+    AND m.estado = 'activo'
+    AND (r.todas_las_sedes OR s.id = m.sede_defecto_id OR EXISTS (
+      SELECT 1 FROM app.usuario_sede us
+      WHERE us.clinica_id = m.clinica_id AND us.membresia_id = m.id AND us.sede_id = s.id
+        AND us.activo))
+$$;
+COMMENT ON FUNCTION app.sedes_permitidas() IS
+  'Sedes (no dadas de baja) donde opera el usuario del contexto: todas si su rol tiene todas_las_sedes; si no, usuario_sede activo + sede por defecto. Vacío sin membresía activa.';
+
+CREATE OR REPLACE FUNCTION app.sede_permitida(p_sede_id uuid) RETURNS boolean
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT COALESCE(p_sede_id = ANY (app.sedes_permitidas()), false)
+$$;
+COMMENT ON FUNCTION app.sede_permitida(uuid) IS
+  '¿El usuario del contexto puede operar en esa sede? (app.sedes_permitidas).';
 
 -- ---------------------------------------------------------------------------------------------
 -- turno
@@ -243,9 +285,24 @@ CREATE POLICY turno_estado_log_aislamiento ON app.turno_estado_log
   USING (clinica_id = app.clinica_actual())
   WITH CHECK (clinica_id = app.clinica_actual());
 
+-- La sede, también en la base: app_api solo ve los turnos de sus sedes (y su registro de estados).
+-- Las funciones SECURITY DEFINER de 0032 no pasan por acá (corren como el dueño de las tablas).
+CREATE POLICY turno_sede_permitida ON app.turno
+  AS RESTRICTIVE
+  FOR SELECT
+  TO app_api
+  USING (sede_id = ANY ((SELECT app.sedes_permitidas())::uuid[]));
+CREATE POLICY turno_estado_log_sede_permitida ON app.turno_estado_log
+  AS RESTRICTIVE
+  FOR SELECT
+  TO app_api
+  USING (EXISTS (SELECT 1 FROM app.turno t
+                 WHERE t.clinica_id = turno_estado_log.clinica_id AND t.id = turno_estado_log.turno_id));
+
 GRANT SELECT ON app.turno TO app_api;
 GRANT SELECT ON app.turno_estado_log TO app_api;
-GRANT EXECUTE ON FUNCTION app.rango_turno(timestamptz, integer) TO app_api;
+GRANT EXECUTE ON FUNCTION app.sedes_permitidas() TO app_api;
+GRANT EXECUTE ON FUNCTION app.sede_permitida(uuid) TO app_api;
 
 -- ---------------------------------------------------------------------------------------------
 -- app.auditar(): igual que en 0021, más turno pasa a «cancelada» = anular

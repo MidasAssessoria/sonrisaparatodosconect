@@ -99,7 +99,7 @@ beforeAll(async () => {
       await c.query(
         `insert into app.turno (clinica_id, sede_id, paciente_id, profesional_id, sillon_id, inicio,
                                 duracion_min, estado, cancelado_en, motivo_cancelacion)
-         select $1, d.sede_id, pac.ids[1 + abs(hashtext(g.k)) % 2000], d.profesional_id, d.sillon_id,
+         select $1, d.sede_id, pac.ids[(1 + abs(hashtext(g.k)::bigint) % 2000)::int], d.profesional_id, d.sillon_id,
                 g.inicio, 30, g.estado,
                 case when g.estado = 'cancelada' then g.inicio - interval '1 day' end,
                 case when g.estado = 'cancelada' then 'No viene' end
@@ -113,13 +113,13 @@ beforeAll(async () => {
                   ((f::date + d.hora_inicio + n * interval '30 minutes') at time zone '${ZONA}') as inicio) b
          cross join lateral (
            select b.k, b.inicio,
-                  case when abs(hashtext(b.k || 'e')) % 20 = 0 then 'cancelada'
-                       when b.inicio < now() and abs(hashtext(b.k || 'e')) % 20 = 1 then 'ausente'
+                  case when abs(hashtext(b.k || 'e')::bigint) % 20 = 0 then 'cancelada'
+                       when b.inicio < now() and abs(hashtext(b.k || 'e')::bigint) % 20 = 1 then 'ausente'
                        when b.inicio < now() then 'atendida'
-                       when abs(hashtext(b.k || 'e')) % 2 = 0 then 'confirmada'
+                       when abs(hashtext(b.k || 'e')::bigint) % 2 = 0 then 'confirmada'
                        else 'agendada' end as estado) g
          where d.clinica_id = $1 and extract(dow from f) = d.dia_semana
-           and abs(hashtext(b.k)) % 10 < 8`,
+           and abs(hashtext(b.k)::bigint) % 10 < 8`,
         [id],
       );
       for (const tabla of [
@@ -229,8 +229,10 @@ describe('rendimiento de la agenda (~20.000 turnos en 6 meses)', () => {
     }
   });
 
-  it('como app_api, los turnos de la semana salen por índice (nunca un recorrido de turno)', async () => {
-    await enTransaccion(api, { clinica: clinica.clinicaId, usuario: recepcion }, async (c) => {
+  it('las consultas de la agenda salen por índice (nunca un recorrido de turno)', async () => {
+    // Como el dueño de las funciones (las de la agenda son SECURITY DEFINER y estas piezas no las
+    // ejecuta app_api), con el contexto de recepción.
+    await enTransaccion(admin, { clinica: clinica.clinicaId, usuario: recepcion }, async (c) => {
       const plan = (sentencia: string, parametros: unknown[]) =>
         c
           .query<{ 'QUERY PLAN': string }>(`explain (costs off) ${sentencia}`, parametros)
@@ -241,7 +243,7 @@ describe('rendimiento de la agenda (~20.000 turnos en 6 meses)', () => {
         [[sedes[0]], `${lunes} 00:00-03`, `${sumarDias(lunes, 6)} 00:00-03`],
       );
       const ventanas = await plan(
-        `select * from app.ventanas_turno($1::date, $2::uuid, null, true, null, now())`,
+        `select * from app.ventanas_turno($1::date, $2::uuid, null, true, null, null, now())`,
         [sumarDias(lunes, 9), sedes[0]],
       );
       if (SALIDA_RENDIMIENTO) {

@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   cambiarEstadoTurno,
   cancelarTurno,
+  choqueDeTurno,
   consultarAgenda,
   consultarDisponibilidad,
   crearTurno,
@@ -29,7 +30,7 @@ import {
   crearUsuarioDePrueba,
   type AgendaDePrueba,
 } from '../src/pruebas/index.js';
-import { como, enAsuncion, fallo, proximoDia } from './agenda-ayudas.js';
+import { como, enAsuncion, fallo, proximoDia, sumarDias } from './agenda-ayudas.js';
 import { enTransaccion, intentar, nuevoPool, rechazo, urls } from './ayudas.js';
 
 /** Lista de intentos que tienen que fallar (cada uno devuelve otra cosa si no falla). */
@@ -266,6 +267,72 @@ describe('sedes permitidas', () => {
   });
 });
 
+describe('la sede también en la base', () => {
+  it('app_api solo ve en app.turno (y en su registro de estados) los turnos de sus sedes', async () => {
+    const contar = (quien: string) =>
+      comoQuien(quien, async (tx) => {
+        const { rows } = await tx.execute<{ id: string; estados: number }>(sql`
+          select t.id, (select count(*)::int from app.turno_estado_log l where l.turno_id = t.id) as estados
+          from app.turno t where t.id in (${turnoA}::uuid, ${turnoB}::uuid) order by t.id`);
+        return rows;
+      });
+    expect((await contar('recepcionA')).map((f) => f.id)).toEqual([turnoA]);
+    expect((await contar('dueno')).map((f) => f.id).sort()).toEqual([turnoA, turnoB].sort());
+    await comoQuien('recepcionA', async (tx) => {
+      const { rows } = await tx.execute<{ n: number }>(
+        sql`select count(*)::int as n from app.turno_estado_log where turno_id = ${turnoB}::uuid`,
+      );
+      expect(rows[0]?.n).toBe(0);
+    });
+  });
+
+  it('superposición con un turno de una sede que no ve: sin horario ni nombres', async () => {
+    // El profesional de A tiene un turno en B (cargado a mano) a la hora de su tramo en A.
+    const { pacienteId } = await crearPacienteDePrueba(admin, { clinicaId });
+    const { turnoId: enB } = await crearTurnoDePrueba(admin, {
+      clinicaId,
+      sedeId: B.sedeId,
+      pacienteId,
+      profesionalId: A.profesionalId,
+      inicio: await enAsuncion(admin, D, '13:00'),
+    });
+    const f = await fallo(comoQuien('recepcionA', async (tx) => crearTurno(tx, await datos(A, '13:00'))));
+    expect(f).toMatchObject({
+      codigo: '23P01',
+      restriccion: 'turno_profesional_superpuesto',
+      mensaje: 'Ese profesional ya tiene un turno a esa hora en otra sede.',
+    });
+    expect(choqueDeTurno(f.error)).toMatchObject({
+      turnoId: enB,
+      sedeId: B.sedeId,
+      sedePermitida: false,
+    });
+    // excluirTurnoId de una sede que no ve se ignora: el hueco sigue ocupado. El dueño sí lo excluye.
+    const trece = await enAsuncion(admin, D, '13:00');
+    const consulta = {
+      fecha: D,
+      duracionMin: 30,
+      sedeId: A.sedeId,
+      profesionalId: A.profesionalId,
+      excluirTurnoId: enB,
+    };
+    const recepcion = await comoQuien('recepcionA', (tx) => consultarDisponibilidad(tx, consulta));
+    expect(recepcion.huecos.map((h) => h.inicio)).not.toContain(trece);
+    const dueno = await comoQuien('dueno', (tx) => consultarDisponibilidad(tx, consulta));
+    expect(dueno.huecos.map((h) => h.inicio)).toContain(trece);
+  });
+
+  it('la agenda se pide de a una semana como máximo, igual que el contrato', async () => {
+    expect(
+      (await comoQuien('dueno', (tx) => consultarAgenda(tx, { desde: D, hasta: sumarDias(D, 6) })))
+        .desde,
+    ).toBe(D);
+    expect(
+      await fallo(comoQuien('dueno', (tx) => consultarAgenda(tx, { desde: D, hasta: sumarDias(D, 7) }))),
+    ).toMatchObject({ restriccion: 'agenda_rango', campo: 'hasta' });
+  });
+});
+
 describe('aislamiento entre clínicas', () => {
   it('desde otra clínica, los turnos, pacientes, profesionales y sedes de esta no existen', async () => {
     const X = await crearAgendaDePrueba(admin);
@@ -306,13 +373,13 @@ describe('aislamiento entre clínicas', () => {
       consultarDisponibilidad(tx, { fecha: D, duracionMin: 30, profesionalId: A.profesionalId }),
     );
     expect(huecos.huecos).toEqual([]);
-    // Las piezas comunes tampoco ven nada de la otra clínica.
+    // Leyendo la tabla, tampoco.
     const visibles = await enX((tx) =>
-      tx.execute<{ turnos: number; ventanas: number }>(sql`
-        select (select count(*)::int from app.turnos_detallados() where id = ${turnoA}::uuid) as turnos,
-               (select count(*)::int from app.ventanas_turno(${D}::date, ${A.sedeId}::uuid)) as ventanas`),
+      tx.execute<{ turnos: number; estados: number }>(sql`
+        select (select count(*)::int from app.turno where id = ${turnoA}::uuid) as turnos,
+               (select count(*)::int from app.turno_estado_log where turno_id = ${turnoA}::uuid) as estados`),
     );
-    expect(visibles.rows[0]).toEqual({ turnos: 0, ventanas: 0 });
+    expect(visibles.rows[0]).toEqual({ turnos: 0, estados: 0 });
     // Y un turno de la otra clínica no se puede crear con datos de esta ni siquiera como dueño.
     const { pacienteId } = await crearPacienteDePrueba(admin, { clinicaId: X.clinica.clinicaId });
     const { turnoId } = await crearTurnoDePrueba(admin, {

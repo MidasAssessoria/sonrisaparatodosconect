@@ -1,102 +1,100 @@
 -- 0032_agenda: las reglas de la agenda en la base (Sprint 5). Contrato:
--- packages/shared/src/contrato/agenda.ts. Tablas en 0031.
+-- packages/shared/src/contrato/agenda.ts. Tablas, sedes permitidas y políticas en 0031.
 --
--- Escritura: app_api no tiene INSERT ni UPDATE en turno (0031): los turnos se crean, se mueven, cambian
--- de estado y se cancelan SOLO con estas cuatro funciones, que aplican todas las reglas. Son SECURITY
--- DEFINER (search_path = pg_catalog, pg_temp) justamente por eso: si fueran INVOKER, app_api
--- necesitaría INSERT/UPDATE sobre turno y la API podría escribir sin pasar por las reglas. Corren
--- igual con RLS (FORCE: el dueño de las tablas también está sujeto) y con el contexto de la
--- transacción (clínica y usuario), y chequean el permiso y la sede del actor como primera cosa. Solo
--- una SESIÓN del dueño de las tablas (semilla, fábricas, correcciones de datos) saltea el permiso y
--- la sede (app.sesion_del_dueno(): nunca app_api, tampoco dentro de estas funciones).
+-- Funciones que app_api puede ejecutar. Todas SECURITY DEFINER (search_path = pg_catalog, pg_temp):
+-- app_api no tiene INSERT ni UPDATE en turno, y solo ve los turnos de sus sedes (0031); estas
+-- funciones necesitan escribir y ver toda la clínica (los choques con turnos de otras sedes). Corren
+-- igual con RLS (FORCE: el dueño de las tablas también está sujeto; aislamiento por clínica) y con el
+-- contexto de la transacción, y lo primero que hacen es chequear el permiso de agenda del actor
+-- (app.tiene_permiso) y la sede (app.sede_permitida). Solo una SESIÓN del dueño de las tablas
+-- (semilla, fábricas, correcciones) saltea permiso y sede (app.sesion_del_dueno(): nunca app_api,
+-- tampoco dentro de estas funciones).
 --
+--   Escritura:
 --   * app.crear_turno(paciente, profesional, inicio, duracion_min, sede = NULL, sillon = NULL,
 --     tratamiento = NULL, nota = NULL, confirmar_paciente_ocupado = false, origen = 'recepcion')
---     -> id. agenda:crear y sede permitida.
+--     -> id. agenda:crear. Sin sede («Todas»): la del tramo del profesional que contiene el horario.
+--     Sin sillón: el fijo del tramo (si lo tiene).
 --   * app.editar_turno(turno, cambios jsonb, confirmar_paciente_ocupado = false) -> boolean (false
---     si no cambió nada). agenda:editar, sede permitida (la actual y la nueva). `cambios` tiene las
---     claves de editarTurnoSchema que vinieron (sedeId, profesionalId, tratamientoId, sillonId,
---     inicio, duracionMin, nota); null borra sillón, tratamiento o nota. Solo agendada o confirmada.
---     Sin sillonId: si la sede no cambia, queda el sillón que tenía; si cambia, el fijo del tramo.
---     «No en el pasado» se aplica solo si cambia el inicio (alargar un turno que ya empezó, sí).
+--     si no cambió nada). agenda:editar; sede permitida (la actual y, si cambia, la nueva). `cambios`
+--     tiene las claves de editarTurnoSchema que vinieron. Solo agendada o confirmada. Mover vuelve a
+--     validar todo, incluido el paciente activo. Sillón (contrato): `sillonId: null` = el fijo del
+--     tramo nuevo (o ninguno); sin la clave, si cambia profesional, horario o sede y el sillón era el
+--     fijo del tramo viejo (o no tenía), pasa al fijo del tramo nuevo; uno elegido a mano se conserva
+--     (si la sede cambia, no puede: pasa al fijo del tramo nuevo). Un turno ya terminado
+--     (fin <= ahora) no cambia de sede, profesional, duración ni sillón (turno_terminado); sí se
+--     puede llevar a otro horario (con todas las reglas). El corte del pasado se corre al inicio
+--     solo para un turno en curso que no cambia de inicio (alargarlo, cambiarle el sillón).
 --   * app.cambiar_estado_turno(turno, estado, motivo = NULL) -> boolean (false si ya estaba en ese
---     estado: no registra nada). agenda:editar, sede permitida.
---   * app.cancelar_turno(turno, motivo) -> boolean. agenda:anular, sede permitida.
---
--- Lectura (SECURITY INVOKER, con RLS; también chequean agenda:ver y la sede):
---   * app.agenda(desde, hasta, sede = NULL, incluir_cancelados = false) -> jsonb con la forma de
---     agendaSchema. Sin sede: todas las sedes permitidas.
+--     estado). agenda:editar.
+--   * app.cancelar_turno(turno, motivo) -> boolean. agenda:anular.
+--   Lectura:
+--   * app.agenda(desde, hasta, sede = NULL, incluir_cancelados = false) -> jsonb (agendaSchema).
+--     agenda:ver. Hasta 7 días (como el contrato). Sin sede: las sedes permitidas.
 --   * app.disponibilidad(fecha, duracion_min, sede = NULL, profesional = NULL, excluir_turno = NULL,
---     ahora = now()) -> huecos cada 15 minutos (profesional_id, sede_id, sillon_id, inicio, fin).
---   * app.turno_detalle(turno) -> jsonb con la forma de turnoDetalleSchema (alertas solo con
---     pacientes:ver; su detalle libre, solo con ficha_clinica:ver, por RLS).
---   * app.sedes_permitidas() -> uuid[] y app.sede_permitida(sede) -> boolean: las sedes donde el
---     usuario del contexto puede operar. Mismo criterio que la API (resolvedor-contexto) y que
---     app.alcance_sedes (0015): sedes no dadas de baja; todas si su rol tiene todas_las_sedes; si no,
---     las de usuario_sede activo más su sede por defecto. Membresía activa en una clínica activa.
---   * app.ventanas_turno(...) y app.turnos_detallados(): las piezas comunes (abajo). app_api las puede
---     ejecutar (las usan las de lectura, que son INVOKER); no muestran nada que app_api no pueda leer
---     ya de las tablas.
+--     sillon = NULL, ahora = now()) -> huecos cada 15 minutos. agenda:ver. excluir_turno se ignora si
+--     no es de una sede permitida. Con sillón elegido a mano: resta sus turnos (en vez de los del
+--     fijo de cada tramo) y solo mira su sede.
+--   * app.turno_detalle(turno) -> jsonb (turnoDetalleSchema). agenda:ver; alertas con pacientes:ver,
+--     su detalle libre con ficha_clinica:ver (RLS).
+--   Datos personales: paciente.telefono y paciente.conAlerta solo con pacientes:ver (si no, null y
+--   false); el motivo de un bloqueo solo con personal:ver (si no, null) y nunca en un mensaje.
 --
 -- UNA SOLA REGLA DE HORARIO: app.ventanas_turno(fecha, sede, profesional, considerar_turnos,
--- excluir_turno, ahora) devuelve, por cada tramo activo del profesional ese día de la semana en una
--- sede ABIERTA (profesional activo), el tramo y lo que queda libre de él como tstzmultirange:
---   tramo ∩ horario de la sede ese día − bloqueos − el pasado (antes del comienzo del tramo de 15
---   minutos en curso) − [si considerar_turnos] turnos activos del profesional y del sillón fijo del
---   tramo (sin excluir_turno).
--- Fechas y horas en la zona de la clínica (clinica.zona_horaria): fecha + hora AT TIME ZONE zona.
--- Crear y mover usan app.validar_horario_turno, que pregunta «¿cabe?» exactamente así:
---   existe una ventana del profesional en esa sede con libre @> [inicio, fin)
--- (con considerar_turnos = false: la superposición la decide la restricción de exclusión). La
--- disponibilidad son los inicios cada 15 minutos que cumplen lo mismo con considerar_turnos = true.
--- No pueden divergir: es la misma función. Un turno cabe dentro de UN tramo (dos tramos pegados no se
--- unen: cada uno puede tener su sillón). Solo si no cabe se diagnostica por qué (para el mensaje).
+-- excluir_turno, sillon, ahora). Los tramos activos del profesional ese día (sede ABIERTA,
+-- profesional activo) se agrupan por (profesional, sede, sillón): el sillón elegido, o el fijo del
+-- tramo (o ninguno). Los tramos contiguos de un mismo grupo se UNEN (08–12 y 12–16 con el mismo
+-- sillón, o sin sillón, son 08–16); con sillones fijos distintos, no. Por grupo devuelve los tramos y
+-- lo libre (tstzmultirange):
+--   tramos ∩ horario de la sede ese día − bloqueos − el pasado (antes del comienzo del tramo de 15
+--   minutos en curso) − [si considerar_turnos] turnos activos del profesional y del sillón del grupo
+--   (sin excluir_turno).
+-- Crear y mover preguntan «¿cabe?» con app.validar_horario_turno: existe un grupo del profesional en
+-- esa sede con libre @> [inicio, fin) (considerar_turnos = false: la superposición la decide la
+-- restricción de exclusión). La disponibilidad son los inicios cada 15 minutos que cumplen lo mismo
+-- con considerar_turnos = true. Es la misma función: no pueden divergir. Solo si no cabe se
+-- diagnostica por qué (para el mensaje).
 --
--- Errores: nombre en `constraint`, campo del contrato en `column` (como en el Sprint 4; leelos con
--- campoDeError o choqueDeTurno de @conecta/db). Ver RESTRICCIONES_AGENDA en src/esquema.ts.
---   42501 agenda_sin_permiso, sede_no_permitida (column sedeId)
---   P0002 turno_no_encontrado, paciente_no_encontrado (pacienteId), profesional_no_encontrado
+-- Errores: nombre en `constraint`, campo del contrato en `column` (campoDeError de @conecta/db). Los
+-- mensajes y los `detail` NO llevan datos de pacientes ni el motivo de un bloqueo (Postgres los
+-- escribe en su log): el `detail` de los choques es un JSON solo con ids.
+--   42501 agenda_sin_permiso; sede_no_permitida (sedeId)
+--   P0002 turno_no_encontrado; paciente_no_encontrado (pacienteId); profesional_no_encontrado
 --         (profesionalId)
---   22023 turno_duracion (duracionMin), turno_inicio_paso (inicio), turno_en_el_pasado (inicio),
---         turno_fuera_de_horario_sede (inicio), turno_fuera_de_tramo (inicio), turno_en_bloqueo
---         (inicio), turno_fuera_de_horario (inicio), turno_sin_tramo (sedeId),
---         turno_sede_no_abierta (sedeId), turno_sillon_invalido (sillonId),
---         turno_tratamiento_invalido (tratamientoId), turno_paciente_inactivo (pacienteId),
---         turno_profesional_inactivo (profesionalId), turno_nota (nota), turno_origen (origen),
---         turno_cambios_invalidos (la clave), turno_estado_invalido (estado), turno_motivo (motivo),
---         turno_retroceso_sin_motivo (motivo), turno_cancelacion_sin_motivo (motivo),
---         agenda_rango (hasta o fecha)
---   55000 turno_no_editable, turno_estado_final, turno_transicion_invalida (estado),
---         turno_ausente_antes_de_hora (estado)
---   23P01 turno_profesional_superpuesto (inicio), turno_sillon_superpuesto (sillonId): SUPERPOSICIÓN.
---         El mensaje ya dice quién atiende y de qué hora a qué hora («Ese horario ya está ocupado:
---         Dra. Acosta atiende de 10:00 a 10:30.») y el `detail` es un JSON con el turno que choca:
---         {restriccion, turnoId, sedeId, sedePermitida, profesional {id, nombre},
---          sillon {id, nombre} | null, inicio, fin (ISO UTC), horaInicio, horaFin (HH:MM en la zona
---          de la clínica)}. La API arma el mensaje con eso, sin leer texto libre.
---   23505 turno_paciente_ocupado (confirmarPacienteOcupado): el paciente ya tiene otro turno activo
---         que se pisa. Es un aviso: con confirmar_paciente_ocupado = true se guarda igual. `detail`:
---         el mismo JSON más `existente` = el otro turno con la forma de turnoSchema. Si quien pide no
---         puede ver la sede de ese turno, solo {restriccion, turnoId, sedeId, sedePermitida: false,
---         existente: null} y el mensaje no nombra a nadie.
--- CONCURRENCIA: la restricción de exclusión es la última palabra. Antes de escribir, las funciones
--- toman bloqueos consultivos de transacción por profesional y por sillón (en orden, así no hay
--- bloqueos cruzados): dos pedidos que pueden chocar se ordenan, el segundo ve el turno del primero
--- ya confirmado y recibe 23P01 al instante, sin deadlocks entre inserciones (dos inserciones que
--- chocan en una exclusión se esperarían una a la otra). Si aun así la exclusión salta (una escritura
--- que no pasó por estas funciones), se captura y se devuelve igual, con el turno que choca. Usá READ
--- COMMITTED (el nivel por defecto): con REPEATABLE READ el turno que choca puede no verse y el detail
--- llega sin turno (`detail` NULL, la restricción y el código igual).
+--   22023 turno_duracion (duracionMin); turno_inicio_paso, turno_en_el_pasado,
+--         turno_fuera_de_horario_sede, turno_fuera_de_tramo, turno_cruza_tramo, turno_en_bloqueo,
+--         turno_fuera_de_horario (inicio); turno_sin_tramo, turno_sede_no_abierta (sedeId);
+--         turno_sillon_invalido (sillonId); turno_tratamiento_invalido (tratamientoId);
+--         turno_paciente_inactivo (pacienteId); turno_profesional_inactivo (profesionalId);
+--         turno_nota (nota); turno_origen (origen); turno_cambios_invalidos (la clave);
+--         turno_estado_invalido (estado); turno_motivo, turno_retroceso_sin_motivo,
+--         turno_cancelacion_sin_motivo (motivo); agenda_rango (hasta o fecha)
+--   55000 turno_no_editable; turno_terminado (el campo); turno_estado_final;
+--         turno_transicion_invalida, turno_ausente_antes_de_hora (estado)
+--   23P01 turno_profesional_superpuesto (inicio), turno_sillon_superpuesto (sillonId). Mensaje:
+--         «Ese horario ya está ocupado: Dra. Acosta atiende de 10:00 a 10:30.» / «Ese sillón ya está
+--         ocupado: Dr. Rojas atiende en Sillón 1 de 10:00 a 10:30.»; si el turno que choca es de una
+--         sede que quien pide no puede ver, sin horario ni nombres («Ese profesional ya tiene un turno
+--         a esa hora en otra sede.»). `detail`: {restriccion, turnoId, sedeId, sedePermitida,
+--         profesionalId, sillonId}.
+--   23505 turno_paciente_ocupado (confirmarPacienteOcupado): aviso; con confirmar = true se guarda
+--         igual. Mensaje sin datos del otro turno; `detail`: {restriccion, turnoId, sedeId,
+--         sedePermitida}. La API arma `existente` con app.turno_detalle(turnoId) después de volver a
+--         un SAVEPOINT (si sedePermitida) y registra el aviso de otra sede con app.registrar_evento.
+-- CONCURRENCIA: la restricción de exclusión es la última palabra. Antes de escribir se toman bloqueos
+-- consultivos de transacción por profesional y por sillón, en orden (dos pedidos que pueden chocar
+-- comparten al menos uno y se ordenan: el segundo ve el turno del primero y recibe 23P01 al instante,
+-- sin deadlocks). Si aun así la exclusión salta, se captura y se devuelve con el turno que choca. Con
+-- REPEATABLE READ el turno que choca puede no verse (detail sin turnoId): usar READ COMMITTED.
 --
 -- ESTADOS (contrato): agendada → confirmada → en sala → atendida, de a uno o más pasos sin motivo;
 -- volver atrás exige motivo (3 a 300); ausente solo desde agendada o confirmada y con la hora de
--- inicio ya pasada (now() >= inicio); cancelada solo desde agendada o confirmada, con motivo y
--- agenda:anular; cancelada y ausente son finales (reactivar no existe: 0031 lo impide también
--- para escrituras directas). El estado del log y su motivo los escribe el trigger de 0031; estas
--- funciones pasan el motivo en el ajuste local app.motivo_estado.
+-- inicio ya pasada; cancelada solo desde agendada o confirmada, con motivo y agenda:anular; cancelada
+-- y ausente son finales. El registro lo escribe el trigger de 0031 con el motivo del ajuste local
+-- app.motivo_estado, que estas funciones fijan siempre (crear lo vacía antes de insertar).
 
 -- ---------------------------------------------------------------------------------------------
--- Ayudas
+-- Ayudas (ninguna es de app_api)
 -- ---------------------------------------------------------------------------------------------
 
 -- Instante en UTC con milisegundos, como Date.toISOString(): «2026-12-01T13:00:00.000Z».
@@ -106,38 +104,7 @@ CREATE OR REPLACE FUNCTION app.iso_utc(p_instante timestamptz) RETURNS text
 COMMENT ON FUNCTION app.iso_utc(timestamptz) IS
   'Instante en ISO 8601 UTC con milisegundos (como Date.toISOString()).';
 
-CREATE OR REPLACE FUNCTION app.sedes_permitidas() RETURNS uuid[]
-  LANGUAGE sql
-  STABLE
-  SET search_path = pg_catalog, pg_temp
-AS $$
-  SELECT COALESCE(pg_catalog.array_agg(s.id ORDER BY s.id), '{}'::uuid[])
-  FROM app.membresia m
-  JOIN app.rol r ON r.clinica_id = m.clinica_id AND r.id = m.rol_id
-  JOIN app.clinica c ON c.id = m.clinica_id AND c.activo
-  JOIN app.sede s ON s.clinica_id = m.clinica_id AND s.deleted_at IS NULL
-  WHERE m.clinica_id = app.clinica_actual() AND m.usuario_id = app.usuario_actual()
-    AND m.estado = 'activo'
-    AND (r.todas_las_sedes OR s.id = m.sede_defecto_id OR EXISTS (
-      SELECT 1 FROM app.usuario_sede us
-      WHERE us.clinica_id = m.clinica_id AND us.membresia_id = m.id AND us.sede_id = s.id
-        AND us.activo))
-$$;
-COMMENT ON FUNCTION app.sedes_permitidas() IS
-  'Sedes (no dadas de baja) donde opera el usuario del contexto: todas si su rol tiene todas_las_sedes; si no, usuario_sede activo + sede por defecto. Vacío sin membresía activa.';
-
-CREATE OR REPLACE FUNCTION app.sede_permitida(p_sede_id uuid) RETURNS boolean
-  LANGUAGE sql
-  STABLE
-  SET search_path = pg_catalog, pg_temp
-AS $$
-  SELECT COALESCE(p_sede_id = ANY (app.sedes_permitidas()), false)
-$$;
-COMMENT ON FUNCTION app.sede_permitida(uuid) IS
-  '¿El usuario del contexto puede operar en esa sede? (app.sedes_permitidas).';
-
--- Permiso agenda:<accion> del actor (o sesión del dueño de las tablas). Solo la usan las funciones
--- de escritura (no es ejecutable por app_api).
+-- Contexto y permiso agenda:<accion> del actor (o sesión del dueño de las tablas).
 CREATE OR REPLACE FUNCTION app.exigir_permiso_agenda(p_accion text) RETURNS void
   LANGUAGE plpgsql
   STABLE
@@ -145,7 +112,7 @@ CREATE OR REPLACE FUNCTION app.exigir_permiso_agenda(p_accion text) RETURNS void
 AS $$
 BEGIN
   IF app.clinica_actual() IS NULL THEN
-    RAISE EXCEPTION 'Falta el contexto de clínica: la API tiene que fijarlo antes de tocar la agenda.'
+    RAISE EXCEPTION 'Falta el contexto de clínica: la API tiene que fijarlo antes de usar la agenda.'
       USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'agenda_sin_permiso';
   END IF;
   IF NOT app.sesion_del_dueno() AND NOT app.tiene_permiso('agenda', p_accion) THEN
@@ -164,72 +131,110 @@ CREATE OR REPLACE FUNCTION app.ventanas_turno(
   p_profesional_id uuid DEFAULT NULL,
   p_considerar_turnos boolean DEFAULT true,
   p_excluir_turno_id uuid DEFAULT NULL,
+  p_sillon_id uuid DEFAULT NULL,
   p_ahora timestamptz DEFAULT pg_catalog.now()
 ) RETURNS TABLE (
-  tramo_id uuid, profesional_id uuid, sede_id uuid, sillon_id uuid, tramo tstzrange,
-  libre tstzmultirange
+  profesional_id uuid, sede_id uuid, sillon_id uuid, tramos tstzmultirange, libre tstzmultirange
 )
   LANGUAGE sql
   STABLE
 BEGIN ATOMIC
-  SELECT d.id, d.profesional_id, d.sede_id,
-         CASE WHEN x.activo THEN d.sillon_id END,
-         r.tramo,
-         pg_catalog.tstzmultirange(r.tramo)
+  WITH k AS (
+    SELECT c.id AS clinica_id, c.zona_horaria AS zona,
+           pg_catalog.date_bin('15 minutes', p_ahora, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS piso
+    FROM app.clinica c
+    WHERE c.id = app.clinica_actual()
+  ),
+  t AS (
+    SELECT d.clinica_id, d.profesional_id, d.sede_id, d.dia_semana, k.zona, k.piso,
+           COALESCE(p_sillon_id, CASE WHEN x.activo THEN d.sillon_id END) AS sillon_id,
+           pg_catalog.tstzrange((p_fecha + d.hora_inicio) AT TIME ZONE k.zona,
+                                (p_fecha + d.hora_fin) AT TIME ZONE k.zona) AS tramo
+    FROM k
+    JOIN app.profesional_disponibilidad d
+      ON d.clinica_id = k.clinica_id AND d.activo
+     AND d.dia_semana = pg_catalog.date_part('dow', p_fecha::timestamp without time zone)
+    JOIN app.profesional pr ON pr.clinica_id = d.clinica_id AND pr.id = d.profesional_id AND pr.activo
+    JOIN app.sede s
+      ON s.clinica_id = d.clinica_id AND s.id = d.sede_id AND s.estado = 'abierta'
+     AND s.deleted_at IS NULL
+    LEFT JOIN app.sillon x ON x.clinica_id = d.clinica_id AND x.id = d.sillon_id
+    WHERE (p_sede_id IS NULL OR d.sede_id = p_sede_id)
+      AND (p_profesional_id IS NULL OR d.profesional_id = p_profesional_id)
+      -- Un sillón elegido solo sirve en su sede (y si está activo).
+      AND (p_sillon_id IS NULL OR EXISTS (
+            SELECT 1 FROM app.sillon e
+            WHERE e.clinica_id = d.clinica_id AND e.id = p_sillon_id AND e.sede_id = d.sede_id
+              AND e.activo))
+  ),
+  g AS (
+    SELECT t.clinica_id, t.profesional_id, t.sede_id, t.sillon_id, t.dia_semana, t.zona, t.piso,
+           pg_catalog.range_agg(t.tramo) AS tramos
+    FROM t
+    GROUP BY t.clinica_id, t.profesional_id, t.sede_id, t.sillon_id, t.dia_semana, t.zona, t.piso
+  )
+  SELECT g.profesional_id, g.sede_id, g.sillon_id, g.tramos,
+         g.tramos
            * COALESCE((SELECT pg_catalog.range_agg(pg_catalog.tstzrange(
-                                (p_fecha + h.hora_inicio) AT TIME ZONE k.zona,
-                                (p_fecha + h.hora_fin) AT TIME ZONE k.zona))
+                                (p_fecha + h.hora_inicio) AT TIME ZONE g.zona,
+                                (p_fecha + h.hora_fin) AT TIME ZONE g.zona))
                        FROM app.sede_horario h
-                       WHERE h.clinica_id = d.clinica_id AND h.sede_id = d.sede_id AND h.activo
-                         AND h.dia_semana = d.dia_semana), '{}'::tstzmultirange)
-           - pg_catalog.tstzmultirange(pg_catalog.tstzrange(NULL, k.piso))
+                       WHERE h.clinica_id = g.clinica_id AND h.sede_id = g.sede_id AND h.activo
+                         AND h.dia_semana = g.dia_semana), '{}'::tstzmultirange)
+           - pg_catalog.tstzmultirange(pg_catalog.tstzrange(NULL, g.piso))
            - COALESCE((SELECT pg_catalog.range_agg(pg_catalog.tstzrange(b.desde, b.hasta))
                        FROM app.profesional_bloqueo b
-                       WHERE b.clinica_id = d.clinica_id AND b.profesional_id = d.profesional_id
+                       WHERE b.clinica_id = g.clinica_id AND b.profesional_id = g.profesional_id
                          AND b.deleted_at IS NULL
-                         AND b.desde < pg_catalog.upper(r.tramo)
-                         AND b.hasta > pg_catalog.lower(r.tramo)), '{}'::tstzmultirange)
+                         AND b.desde < pg_catalog.upper(g.tramos)
+                         AND b.hasta > pg_catalog.lower(g.tramos)), '{}'::tstzmultirange)
            - COALESCE((SELECT pg_catalog.range_agg(o.rango)
                        FROM app.turno o
                        WHERE p_considerar_turnos
-                         AND o.clinica_id = d.clinica_id AND o.profesional_id = d.profesional_id
-                         AND o.inicio < pg_catalog.upper(r.tramo)
-                         AND o.inicio > pg_catalog.lower(r.tramo) - interval '480 minutes'
+                         AND o.clinica_id = g.clinica_id AND o.profesional_id = g.profesional_id
+                         AND o.inicio < pg_catalog.upper(g.tramos)
+                         AND o.inicio > pg_catalog.lower(g.tramos) - interval '480 minutes'
                          AND o.estado IN ('agendada', 'confirmada', 'en sala', 'atendida')
-                         AND o.rango && r.tramo
+                         AND o.rango && g.tramos
                          AND o.id IS DISTINCT FROM p_excluir_turno_id), '{}'::tstzmultirange)
            - COALESCE((SELECT pg_catalog.range_agg(o.rango)
                        FROM app.turno o
-                       WHERE p_considerar_turnos AND x.activo
-                         AND o.clinica_id = d.clinica_id AND o.sillon_id = d.sillon_id
-                         AND o.inicio < pg_catalog.upper(r.tramo)
-                         AND o.inicio > pg_catalog.lower(r.tramo) - interval '480 minutes'
+                       WHERE p_considerar_turnos AND g.sillon_id IS NOT NULL
+                         AND o.clinica_id = g.clinica_id AND o.sillon_id = g.sillon_id
+                         AND o.inicio < pg_catalog.upper(g.tramos)
+                         AND o.inicio > pg_catalog.lower(g.tramos) - interval '480 minutes'
                          AND o.estado IN ('agendada', 'confirmada', 'en sala', 'atendida')
-                         AND o.rango && r.tramo
+                         AND o.rango && g.tramos
                          AND o.id IS DISTINCT FROM p_excluir_turno_id), '{}'::tstzmultirange)
-  FROM (SELECT c.id AS clinica_id, c.zona_horaria AS zona,
-               pg_catalog.date_bin('15 minutes', p_ahora, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS piso
-        FROM app.clinica c
-        WHERE c.id = app.clinica_actual()) k
-  JOIN app.profesional_disponibilidad d
-    ON d.clinica_id = k.clinica_id AND d.activo
-   AND d.dia_semana = pg_catalog.date_part('dow', p_fecha::timestamp without time zone)
-  JOIN app.profesional pr ON pr.clinica_id = d.clinica_id AND pr.id = d.profesional_id AND pr.activo
-  JOIN app.sede s
-    ON s.clinica_id = d.clinica_id AND s.id = d.sede_id AND s.estado = 'abierta' AND s.deleted_at IS NULL
-  LEFT JOIN app.sillon x ON x.clinica_id = d.clinica_id AND x.id = d.sillon_id
-  CROSS JOIN LATERAL (
-    SELECT pg_catalog.tstzrange((p_fecha + d.hora_inicio) AT TIME ZONE k.zona,
-                                (p_fecha + d.hora_fin) AT TIME ZONE k.zona) AS tramo) r
-  WHERE (p_sede_id IS NULL OR d.sede_id = p_sede_id)
-    AND (p_profesional_id IS NULL OR d.profesional_id = p_profesional_id);
+  FROM g;
 END;
-COMMENT ON FUNCTION app.ventanas_turno(date, uuid, uuid, boolean, uuid, timestamptz) IS
-  'Por tramo del profesional ese día (sede abierta, profesional activo): el tramo y lo libre (∩ horario de la sede − bloqueos − pasado − turnos activos del profesional y del sillón fijo, si p_considerar_turnos). La única regla de horario de la agenda.';
+COMMENT ON FUNCTION app.ventanas_turno(date, uuid, uuid, boolean, uuid, uuid, timestamptz) IS
+  'Por grupo de tramos del profesional ese día (sede abierta, profesional activo; agrupados por sede y sillón, los contiguos unidos): los tramos y lo libre (∩ horario de la sede − bloqueos − pasado − turnos activos del profesional y del sillón, si p_considerar_turnos). La única regla de horario de la agenda.';
 
--- Turnos de la clínica del contexto con todo lo que muestra la agenda: `datos` tiene la forma de
--- turnoSchema. Se expande dentro de la consulta que la usa (los filtros llegan a los índices).
--- conAlerta sale de app.resumen_pacientes (el único lugar de con_alerta, Sprint 4).
+-- Sillón fijo (activo) del tramo del profesional en esa sede que contiene ese instante, o NULL.
+CREATE OR REPLACE FUNCTION app.sillon_fijo_turno(
+  p_profesional_id uuid, p_sede_id uuid, p_instante timestamptz
+) RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT CASE WHEN x.activo THEN d.sillon_id END
+  FROM app.clinica c
+  CROSS JOIN LATERAL (SELECT (p_instante AT TIME ZONE c.zona_horaria) AS l) loc
+  JOIN app.profesional_disponibilidad d
+    ON d.clinica_id = c.id AND d.profesional_id = p_profesional_id AND d.sede_id = p_sede_id
+   AND d.activo AND d.dia_semana = pg_catalog.date_part('dow', loc.l)
+   AND pg_catalog.tstzrange((loc.l::date + d.hora_inicio) AT TIME ZONE c.zona_horaria,
+                            (loc.l::date + d.hora_fin) AT TIME ZONE c.zona_horaria) @> p_instante
+  LEFT JOIN app.sillon x ON x.clinica_id = d.clinica_id AND x.id = d.sillon_id
+  WHERE c.id = app.clinica_actual()
+  LIMIT 1
+$$;
+
+-- Turnos de la clínica del contexto con lo que muestra la agenda: `datos` = turnoSchema. Se expande
+-- dentro de la consulta que la usa (los filtros llegan a los índices). conAlerta sale de
+-- app.resumen_pacientes (el único lugar de con_alerta). Teléfono y conAlerta solo con pacientes:ver.
 CREATE OR REPLACE FUNCTION app.turnos_detallados()
   RETURNS TABLE (
     id uuid, clinica_id uuid, sede_id uuid, paciente_id uuid, profesional_id uuid, sillon_id uuid,
@@ -246,8 +251,8 @@ BEGIN ATOMIC
            'paciente', pg_catalog.jsonb_build_object(
              'id', p.id,
              'nombre', p.nombres || COALESCE(' ' || p.apellidos, ''),
-             'telefono', p.telefono,
-             'conAlerta', p.con_alerta),
+             'telefono', CASE WHEN pv.ve THEN p.telefono END,
+             'conAlerta', COALESCE(pv.ve AND p.con_alerta, false)),
            'profesional', pg_catalog.jsonb_build_object(
              'id', pr.id, 'nombre', pr.nombre, 'color', pr.color),
            'sillon', CASE WHEN x.id IS NOT NULL
@@ -267,6 +272,8 @@ BEGIN ATOMIC
            'creadoPor', ua.nombre,
            'creadoEn', app.iso_utc(t.created_at))
   FROM app.turno t
+  CROSS JOIN (SELECT app.sesion_del_dueno() OR app.tiene_permiso('pacientes', 'ver') AS ve
+              OFFSET 0) pv
   JOIN app.resumen_pacientes() p ON p.clinica_id = t.clinica_id AND p.id = t.paciente_id
   JOIN app.profesional pr ON pr.clinica_id = t.clinica_id AND pr.id = t.profesional_id
   LEFT JOIN app.sillon x ON x.clinica_id = t.clinica_id AND x.id = t.sillon_id
@@ -276,24 +283,25 @@ BEGIN ATOMIC
   WHERE t.clinica_id = app.clinica_actual();
 END;
 COMMENT ON FUNCTION app.turnos_detallados() IS
-  'Turnos de la clínica del contexto con paciente (nombre, teléfono, conAlerta), profesional, sillón, tratamiento y cancelación; datos = turnoSchema del contrato.';
+  'Turnos de la clínica del contexto con paciente (nombre; teléfono y conAlerta solo con pacientes:ver), profesional, sillón, tratamiento y cancelación; datos = turnoSchema del contrato.';
 
 -- ---------------------------------------------------------------------------------------------
--- Validaciones de escritura (solo las usan las funciones SECURITY DEFINER: no son de app_api)
+-- Validaciones de escritura
 -- ---------------------------------------------------------------------------------------------
 
--- Duración, paso de 15, profesional, sede (dada o deducida del tramo), sede permitida y abierta, y
--- «¿cabe?» con app.ventanas_turno. Devuelve la sede y el sillón fijo del tramo donde cabe (NULL si
--- no tiene o está inactivo). p_ahora: el «ahora» del corte del pasado (editar pasa el inicio cuando
--- no cambia, así un turno ya empezado se puede alargar o cambiar de sillón).
+-- Duración, paso de 15, profesional, sede (dada o deducida del tramo), sede permitida y abierta,
+-- sillón elegido (de esa sede y activo) y «¿cabe?» con app.ventanas_turno. Devuelve la sede y el
+-- sillón del grupo donde cabe (el elegido, o el fijo del tramo, o NULL). p_ahora: el «ahora» del
+-- corte del pasado.
 CREATE OR REPLACE FUNCTION app.validar_horario_turno(
   p_sede_id uuid,
   p_profesional_id uuid,
   p_inicio timestamptz,
   p_duracion_min integer,
+  p_sillon_id uuid DEFAULT NULL,
   p_ahora timestamptz DEFAULT pg_catalog.now(),
   OUT sede_id uuid,
-  OUT sillon_tramo_id uuid
+  OUT sillon_id uuid
 )
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp
@@ -312,8 +320,10 @@ DECLARE
   v_sede record;
   v_libre record;
   v_horario tstzmultirange;
+  v_tramos tstzmultirange;
   v_texto text;
   v_bloqueo record;
+  v_cambio timestamptz;
 BEGIN
   IF p_duracion_min IS NULL OR p_duracion_min NOT BETWEEN 15 AND 480 OR p_duracion_min % 15 <> 0 THEN
     RAISE EXCEPTION 'La duración va de 15 minutos a 8 horas, en pasos de 15 minutos.'
@@ -349,7 +359,7 @@ BEGIN
   END IF;
 
   -- Sede: la dada o («Todas») la del tramo del profesional que contiene el horario (o, si ninguno
-  -- lo contiene entero, el que contiene el inicio: el error dirá que no entra en ese tramo).
+  -- lo contiene entero, el que contiene el inicio: el error dirá por qué no entra).
   sede_id := p_sede_id;
   IF sede_id IS NULL THEN
     SELECT d.sede_id INTO sede_id
@@ -382,15 +392,24 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_sede_no_abierta',
             COLUMN = 'sedeId';
   END IF;
+  IF p_sillon_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM app.sillon x
+    WHERE x.clinica_id = v_clinica AND x.id = p_sillon_id AND x.sede_id = sede_id AND x.activo
+  ) THEN
+    RAISE EXCEPTION 'Ese sillón no está disponible en esa sede: elegí otro.'
+      USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_sillon_invalido',
+            COLUMN = 'sillonId';
+  END IF;
 
   -- ¿Cabe? La misma regla que la disponibilidad (sin contar turnos: eso lo decide la exclusión).
   SELECT v.sillon_id INTO v_libre
-  FROM app.ventanas_turno(v_fecha, sede_id, p_profesional_id, false, NULL, COALESCE(p_ahora, pg_catalog.now())) v
+  FROM app.ventanas_turno(v_fecha, sede_id, p_profesional_id, false, NULL, p_sillon_id,
+                          COALESCE(p_ahora, pg_catalog.now())) v
   WHERE v.libre @> v_rango
-  ORDER BY v.tramo
+  ORDER BY v.tramos
   LIMIT 1;
   IF FOUND THEN
-    sillon_tramo_id := v_libre.sillon_id;
+    sillon_id := v_libre.sillon_id;
     RETURN;
   END IF;
 
@@ -417,56 +436,47 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_fuera_de_horario_sede',
             COLUMN = 'inicio';
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM app.profesional_disponibilidad d
-    WHERE d.clinica_id = v_clinica AND d.profesional_id = p_profesional_id AND d.sede_id = sede_id
-      AND d.activo AND d.dia_semana = v_dow
-      AND pg_catalog.tstzrange((v_fecha + d.hora_inicio) AT TIME ZONE v_zona,
-                               (v_fecha + d.hora_fin) AT TIME ZONE v_zona) @> v_rango
-  ) THEN
-    SELECT pg_catalog.string_agg(pg_catalog.to_char(d.hora_inicio, 'HH24:MI') || ' a '
-                                 || pg_catalog.to_char(d.hora_fin, 'HH24:MI'), ' y ' ORDER BY d.hora_inicio)
-      INTO v_texto
-    FROM app.profesional_disponibilidad d
-    WHERE d.clinica_id = v_clinica AND d.profesional_id = p_profesional_id AND d.sede_id = sede_id
-      AND d.activo AND d.dia_semana = v_dow;
+  SELECT pg_catalog.range_agg(pg_catalog.tstzrange((v_fecha + d.hora_inicio) AT TIME ZONE v_zona,
+                                                   (v_fecha + d.hora_fin) AT TIME ZONE v_zona)),
+         pg_catalog.string_agg(pg_catalog.to_char(d.hora_inicio, 'HH24:MI') || ' a '
+                               || pg_catalog.to_char(d.hora_fin, 'HH24:MI'), ' y ' ORDER BY d.hora_inicio)
+    INTO v_tramos, v_texto
+  FROM app.profesional_disponibilidad d
+  WHERE d.clinica_id = v_clinica AND d.profesional_id = p_profesional_id AND d.sede_id = sede_id
+    AND d.activo AND d.dia_semana = v_dow;
+  IF v_tramos IS NULL OR NOT v_tramos @> v_rango THEN
     RAISE EXCEPTION '% no atiende en % a esa hora%.', v_prof.nombre, v_sede.nombre,
       CASE WHEN v_texto IS NULL THEN ' (ese día no atiende ahí)'
            ELSE ' (ese día atiende de ' || v_texto || ')' END
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_fuera_de_tramo', COLUMN = 'inicio';
   END IF;
-  SELECT b.desde, b.hasta, b.motivo INTO v_bloqueo
+  SELECT b.desde, b.hasta INTO v_bloqueo
   FROM app.profesional_bloqueo b
   WHERE b.clinica_id = v_clinica AND b.profesional_id = p_profesional_id AND b.deleted_at IS NULL
     AND pg_catalog.tstzrange(b.desde, b.hasta) && v_rango
   ORDER BY b.desde
   LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION '% tiene la agenda bloqueada de % a % (%).', v_prof.nombre,
+    -- Sin el motivo: puede ser una licencia médica (y el mensaje queda en el log de Postgres).
+    RAISE EXCEPTION '% tiene la agenda bloqueada de % a %.', v_prof.nombre,
       pg_catalog.to_char(v_bloqueo.desde AT TIME ZONE v_zona, 'DD/MM HH24:MI'),
-      pg_catalog.to_char(v_bloqueo.hasta AT TIME ZONE v_zona, 'DD/MM HH24:MI'), v_bloqueo.motivo
+      pg_catalog.to_char(v_bloqueo.hasta AT TIME ZONE v_zona, 'DD/MM HH24:MI')
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_en_bloqueo', COLUMN = 'inicio';
+  END IF;
+  -- Entra en los tramos del día pero cruza de un tramo a otro con otro sillón fijo.
+  SELECT pg_catalog.min(f.fin) INTO v_cambio
+  FROM (SELECT (v_fecha + d.hora_fin) AT TIME ZONE v_zona AS fin
+        FROM app.profesional_disponibilidad d
+        WHERE d.clinica_id = v_clinica AND d.profesional_id = p_profesional_id
+          AND d.sede_id = sede_id AND d.activo AND d.dia_semana = v_dow) f
+  WHERE f.fin > pg_catalog.lower(v_rango) AND f.fin < pg_catalog.upper(v_rango);
+  IF v_cambio IS NOT NULL THEN
+    RAISE EXCEPTION 'Ese turno cruza el cambio de tramo de las % y cada tramo tiene su sillón: elegí un sillón o cambiá el horario.',
+      pg_catalog.to_char(v_cambio AT TIME ZONE v_zona, 'HH24:MI')
+      USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_cruza_tramo', COLUMN = 'inicio';
   END IF;
   RAISE EXCEPTION 'Ese horario no está disponible: elegí otro.'
     USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_fuera_de_horario', COLUMN = 'inicio';
-END
-$$;
-
-CREATE OR REPLACE FUNCTION app.validar_sillon_turno(p_sede_id uuid, p_sillon_id uuid) RETURNS void
-  LANGUAGE plpgsql
-  STABLE
-  SET search_path = pg_catalog, pg_temp
-AS $$
-BEGIN
-  IF p_sillon_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM app.sillon x
-    WHERE x.clinica_id = app.clinica_actual() AND x.id = p_sillon_id AND x.sede_id = p_sede_id
-      AND x.activo
-  ) THEN
-    RAISE EXCEPTION 'Ese sillón no está disponible en esa sede: elegí otro.'
-      USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_sillon_invalido',
-            COLUMN = 'sillonId';
-  END IF;
 END
 $$;
 
@@ -483,6 +493,28 @@ BEGIN
     RAISE EXCEPTION 'Ese tratamiento no está en el catálogo activo: elegí otro.'
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_tratamiento_invalido',
             COLUMN = 'tratamientoId';
+  END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION app.validar_paciente_turno(p_paciente_id uuid) RETURNS void
+  LANGUAGE plpgsql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_activo boolean;
+BEGIN
+  SELECT p.activo INTO v_activo
+  FROM app.paciente p WHERE p.clinica_id = app.clinica_actual() AND p.id = p_paciente_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'No hay ningún paciente con ese id en esta clínica.'
+      USING ERRCODE = 'no_data_found', CONSTRAINT = 'paciente_no_encontrado', COLUMN = 'pacienteId';
+  END IF;
+  IF NOT v_activo THEN
+    RAISE EXCEPTION 'El paciente está dado de baja: reactivalo antes de darle un turno.'
+      USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_paciente_inactivo',
+            COLUMN = 'pacienteId';
   END IF;
 END
 $$;
@@ -504,8 +536,7 @@ BEGIN
 END
 $$;
 
--- Bloqueos consultivos de transacción por profesional y por sillón, en orden: dos escrituras que
--- pueden chocar comparten al menos uno y se ordenan.
+-- Bloqueos consultivos de transacción por profesional y por sillón, en orden.
 CREATE OR REPLACE FUNCTION app.bloquear_agenda_turno(p_profesional_id uuid, p_sillon_id uuid)
   RETURNS void
   LANGUAGE plpgsql
@@ -530,32 +561,9 @@ BEGIN
 END
 $$;
 
--- Lo que la API necesita del turno que choca (sin datos del paciente).
-CREATE OR REPLACE FUNCTION app.resumen_choque_turno(p_turno_id uuid) RETURNS jsonb
-  LANGUAGE sql
-  STABLE
-  SET search_path = pg_catalog, pg_temp
-AS $$
-  SELECT pg_catalog.jsonb_build_object(
-    'turnoId', t.id,
-    'sedeId', t.sede_id,
-    'sedePermitida', app.sesion_del_dueno() OR app.sede_permitida(t.sede_id),
-    'profesional', pg_catalog.jsonb_build_object('id', pr.id, 'nombre', pr.nombre),
-    'sillon', CASE WHEN x.id IS NOT NULL
-                   THEN pg_catalog.jsonb_build_object('id', x.id, 'nombre', x.nombre) END,
-    'inicio', app.iso_utc(t.inicio),
-    'fin', app.iso_utc(pg_catalog.upper(t.rango)),
-    'horaInicio', pg_catalog.to_char(t.inicio AT TIME ZONE c.zona_horaria, 'HH24:MI'),
-    'horaFin', pg_catalog.to_char(pg_catalog.upper(t.rango) AT TIME ZONE c.zona_horaria, 'HH24:MI'))
-  FROM app.turno t
-  JOIN app.clinica c ON c.id = t.clinica_id
-  JOIN app.profesional pr ON pr.clinica_id = t.clinica_id AND pr.id = t.profesional_id
-  LEFT JOIN app.sillon x ON x.clinica_id = t.clinica_id AND x.id = t.sillon_id
-  WHERE t.clinica_id = app.clinica_actual() AND t.id = p_turno_id
-$$;
-
--- Después de capturar una violación de exclusión: busca el turno que choca y lanza el error con su
--- resumen (ver la cabecera). Siempre lanza.
+-- Después de capturar una violación de exclusión: busca el turno que choca y lanza el error (ver la
+-- cabecera). El detail lleva solo ids; el nombre del profesional y las horas van en el mensaje solo
+-- si quien pide puede ver la sede de ese turno. Siempre lanza.
 CREATE OR REPLACE FUNCTION app.lanzar_superposicion(
   p_restriccion text, p_profesional_id uuid, p_sillon_id uuid, p_rango tstzrange,
   p_excluir_turno_id uuid
@@ -567,11 +575,19 @@ DECLARE
   v_sillon boolean := p_restriccion = 'turno_sillon_superpuesto';
   v_restriccion text := CASE WHEN p_restriccion = 'turno_sillon_superpuesto'
                              THEN 'turno_sillon_superpuesto' ELSE 'turno_profesional_superpuesto' END;
-  v_otro uuid;
-  v_detalle jsonb;
+  v_columna text := CASE WHEN p_restriccion = 'turno_sillon_superpuesto' THEN 'sillonId' ELSE 'inicio' END;
+  v_otro record;
+  v_visible boolean;
+  v_detalle text;
 BEGIN
-  SELECT o.id INTO v_otro
+  SELECT o.id, o.sede_id, o.profesional_id, o.sillon_id, pr.nombre AS profesional, x.nombre AS sillon,
+         pg_catalog.to_char(o.inicio AT TIME ZONE c.zona_horaria, 'HH24:MI') AS desde,
+         pg_catalog.to_char(pg_catalog.upper(o.rango) AT TIME ZONE c.zona_horaria, 'HH24:MI') AS hasta
+    INTO v_otro
   FROM app.turno o
+  JOIN app.clinica c ON c.id = o.clinica_id
+  JOIN app.profesional pr ON pr.clinica_id = o.clinica_id AND pr.id = o.profesional_id
+  LEFT JOIN app.sillon x ON x.clinica_id = o.clinica_id AND x.id = o.sillon_id
   WHERE o.clinica_id = app.clinica_actual()
     AND o.estado IN ('agendada', 'confirmada', 'en sala', 'atendida')
     AND o.rango && p_rango
@@ -579,28 +595,37 @@ BEGIN
     AND CASE WHEN v_sillon THEN o.sillon_id = p_sillon_id ELSE o.profesional_id = p_profesional_id END
   ORDER BY o.inicio, o.id
   LIMIT 1;
-  IF v_otro IS NULL THEN
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'Ese horario ya está ocupado: elegí otro.'
-      USING ERRCODE = 'exclusion_violation', CONSTRAINT = v_restriccion,
-            COLUMN = CASE WHEN v_sillon THEN 'sillonId' ELSE 'inicio' END;
+      USING ERRCODE = 'exclusion_violation', CONSTRAINT = v_restriccion, COLUMN = v_columna;
   END IF;
-  v_detalle := app.resumen_choque_turno(v_otro) || pg_catalog.jsonb_build_object('restriccion', v_restriccion);
+  v_visible := app.sesion_del_dueno() OR app.sede_permitida(v_otro.sede_id);
+  v_detalle := pg_catalog.jsonb_build_object(
+    'restriccion', v_restriccion, 'turnoId', v_otro.id, 'sedeId', v_otro.sede_id,
+    'sedePermitida', v_visible, 'profesionalId', v_otro.profesional_id,
+    'sillonId', v_otro.sillon_id)::text;
+  IF NOT v_visible THEN
+    RAISE EXCEPTION '%', CASE WHEN v_sillon THEN 'Ese sillón ya tiene un turno a esa hora en otra sede.'
+                              ELSE 'Ese profesional ya tiene un turno a esa hora en otra sede.' END
+      USING ERRCODE = 'exclusion_violation', CONSTRAINT = v_restriccion, COLUMN = v_columna,
+            DETAIL = v_detalle;
+  END IF;
   IF v_sillon THEN
     RAISE EXCEPTION 'Ese sillón ya está ocupado: % atiende en % de % a %.',
-      v_detalle -> 'profesional' ->> 'nombre', v_detalle -> 'sillon' ->> 'nombre',
-      v_detalle ->> 'horaInicio', v_detalle ->> 'horaFin'
-      USING ERRCODE = 'exclusion_violation', CONSTRAINT = v_restriccion, COLUMN = 'sillonId',
-            DETAIL = v_detalle::text;
+      v_otro.profesional, v_otro.sillon, v_otro.desde, v_otro.hasta
+      USING ERRCODE = 'exclusion_violation', CONSTRAINT = v_restriccion, COLUMN = v_columna,
+            DETAIL = v_detalle;
   END IF;
   RAISE EXCEPTION 'Ese horario ya está ocupado: % atiende de % a %.',
-    v_detalle -> 'profesional' ->> 'nombre', v_detalle ->> 'horaInicio', v_detalle ->> 'horaFin'
-    USING ERRCODE = 'exclusion_violation', CONSTRAINT = v_restriccion, COLUMN = 'inicio',
-          DETAIL = v_detalle::text;
+    v_otro.profesional, v_otro.desde, v_otro.hasta
+    USING ERRCODE = 'exclusion_violation', CONSTRAINT = v_restriccion, COLUMN = v_columna,
+          DETAIL = v_detalle;
 END
 $$;
 
--- Aviso de paciente ocupado: otro turno activo del mismo paciente que se pisa con p_turno_id. Si
--- no se confirmó, lanza (y se revierte la escritura).
+-- Aviso de paciente ocupado: otro turno activo del mismo paciente que se pisa con p_turno_id. Si no
+-- se confirmó, lanza (y se revierte la escritura). Ni el mensaje ni el detail dicen nada del otro
+-- turno más que su id y su sede.
 CREATE OR REPLACE FUNCTION app.revisar_paciente_ocupado(p_turno_id uuid, p_confirmado boolean)
   RETURNS void
   LANGUAGE plpgsql
@@ -609,16 +634,16 @@ AS $$
 DECLARE
   v_clinica uuid := app.clinica_actual();
   v_turno record;
-  v_otro uuid;
-  v_detalle jsonb;
+  v_otro record;
   v_visible boolean;
+  v_detalle text;
 BEGIN
   IF COALESCE(p_confirmado, false) THEN
     RETURN;
   END IF;
   SELECT t.paciente_id, t.inicio, t.rango INTO v_turno
   FROM app.turno t WHERE t.clinica_id = v_clinica AND t.id = p_turno_id;
-  SELECT o.id INTO v_otro
+  SELECT o.id, o.sede_id INTO v_otro
   FROM app.turno o
   WHERE o.clinica_id = v_clinica AND o.paciente_id = v_turno.paciente_id AND o.id <> p_turno_id
     AND o.estado IN ('agendada', 'confirmada', 'en sala', 'atendida')
@@ -627,30 +652,18 @@ BEGIN
     AND o.rango && v_turno.rango
   ORDER BY o.inicio, o.id
   LIMIT 1;
-  IF v_otro IS NULL THEN
+  IF NOT FOUND THEN
     RETURN;
   END IF;
-  v_detalle := app.resumen_choque_turno(v_otro);
-  v_visible := (v_detalle ->> 'sedePermitida')::boolean;
-  IF v_visible THEN
-    v_detalle := v_detalle || pg_catalog.jsonb_build_object(
-      'restriccion', 'turno_paciente_ocupado',
-      'existente', (SELECT d.datos FROM app.turnos_detallados() d WHERE d.id = v_otro));
-  ELSE
-    -- De una sede que quien pide no puede ver: solo el id y la sede (nada del profesional ni la hora).
-    v_detalle := pg_catalog.jsonb_build_object(
-      'restriccion', 'turno_paciente_ocupado', 'turnoId', v_otro, 'sedeId', v_detalle -> 'sedeId',
-      'sedePermitida', false, 'existente', NULL);
-  END IF;
-  IF v_visible THEN
-    RAISE EXCEPTION 'El paciente ya tiene otro turno a esa hora: con % de % a %. Si querés agendarlo igual, confirmalo.',
-      v_detalle -> 'profesional' ->> 'nombre', v_detalle ->> 'horaInicio', v_detalle ->> 'horaFin'
-      USING ERRCODE = 'unique_violation', CONSTRAINT = 'turno_paciente_ocupado',
-            COLUMN = 'confirmarPacienteOcupado', DETAIL = v_detalle::text;
-  END IF;
-  RAISE EXCEPTION 'El paciente ya tiene otro turno a esa hora en otra sede. Si querés agendarlo igual, confirmalo.'
+  v_visible := app.sesion_del_dueno() OR app.sede_permitida(v_otro.sede_id);
+  v_detalle := pg_catalog.jsonb_build_object(
+    'restriccion', 'turno_paciente_ocupado', 'turnoId', v_otro.id, 'sedeId', v_otro.sede_id,
+    'sedePermitida', v_visible)::text;
+  RAISE EXCEPTION '%', CASE WHEN v_visible
+      THEN 'El paciente ya tiene otro turno a esa hora. Si querés agendarlo igual, confirmalo.'
+      ELSE 'El paciente ya tiene otro turno a esa hora en otra sede. Si querés agendarlo igual, confirmalo.' END
     USING ERRCODE = 'unique_violation', CONSTRAINT = 'turno_paciente_ocupado',
-          COLUMN = 'confirmarPacienteOcupado', DETAIL = v_detalle::text;
+          COLUMN = 'confirmarPacienteOcupado', DETAIL = v_detalle;
 END
 $$;
 
@@ -676,25 +689,15 @@ AS $$
 DECLARE
   v_clinica uuid := app.clinica_actual();
   v_id uuid := gen_random_uuid();
-  v_activo boolean;
   v_sede uuid;
   v_sillon uuid;
-  v_sillon_tramo uuid;
   v_nota text;
   v_restriccion text;
 BEGIN
+  -- El registro del alta no lleva motivo (aunque alguien haya fijado el ajuste antes).
+  PERFORM pg_catalog.set_config('app.motivo_estado', '', true);
   PERFORM app.exigir_permiso_agenda('crear');
-
-  SELECT p.activo INTO v_activo FROM app.paciente p WHERE p.clinica_id = v_clinica AND p.id = p_paciente_id;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'No hay ningún paciente con ese id en esta clínica.'
-      USING ERRCODE = 'no_data_found', CONSTRAINT = 'paciente_no_encontrado', COLUMN = 'pacienteId';
-  END IF;
-  IF NOT v_activo THEN
-    RAISE EXCEPTION 'El paciente está dado de baja: reactivalo antes de darle un turno.'
-      USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_paciente_inactivo',
-            COLUMN = 'pacienteId';
-  END IF;
+  PERFORM app.validar_paciente_turno(p_paciente_id);
   IF p_origen IS NULL OR p_origen NOT IN ('recepcion', 'online', 'whatsapp') THEN
     RAISE EXCEPTION 'El origen del turno es recepcion, online o whatsapp.'
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_origen', COLUMN = 'origen';
@@ -702,14 +705,9 @@ BEGIN
   v_nota := app.normalizar_nota_turno(p_nota);
   PERFORM app.validar_tratamiento_turno(p_tratamiento_id);
 
-  SELECT h.sede_id, h.sillon_tramo_id INTO v_sede, v_sillon_tramo
-  FROM app.validar_horario_turno(p_sede_id, p_profesional_id, p_inicio, p_duracion_min) h;
-  IF p_sillon_id IS NOT NULL THEN
-    PERFORM app.validar_sillon_turno(v_sede, p_sillon_id);
-    v_sillon := p_sillon_id;
-  ELSE
-    v_sillon := v_sillon_tramo;
-  END IF;
+  SELECT h.sede_id, h.sillon_id INTO v_sede, v_sillon
+  FROM app.validar_horario_turno(p_sede_id, p_profesional_id, p_inicio, p_duracion_min,
+                                 p_sillon_id) h;
 
   PERFORM app.bloquear_agenda_turno(p_profesional_id, v_sillon);
   BEGIN
@@ -747,13 +745,18 @@ DECLARE
   v_profesional uuid;
   v_inicio timestamptz;
   v_duracion integer;
-  v_sillon uuid;
   v_tratamiento uuid;
   v_nota text;
-  v_sillon_tramo uuid;
+  v_sillon_pedido uuid;
+  v_sillon uuid;
+  v_hay_sillon boolean;
   v_mueve boolean;
+  v_terminado boolean;
+  v_fijo_viejo uuid;
+  v_ahora timestamptz;
   v_restriccion text;
 BEGIN
+  PERFORM pg_catalog.set_config('app.motivo_estado', '', true);
   PERFORM app.exigir_permiso_agenda('editar');
   IF p_cambios IS NULL OR pg_catalog.jsonb_typeof(p_cambios) <> 'object' THEN
     RAISE EXCEPTION 'Los cambios del turno tienen que ser un objeto.'
@@ -791,9 +794,9 @@ BEGIN
   v_profesional := v_t.profesional_id;
   v_inicio := v_t.inicio;
   v_duracion := v_t.duracion_min;
-  v_sillon := v_t.sillon_id;
   v_tratamiento := v_t.tratamiento_id;
   v_nota := v_t.nota;
+  v_hay_sillon := p_cambios ? 'sillonId';
   BEGIN
     v_clave := 'sedeId';
     IF p_cambios ? v_clave THEN v_sede := (p_cambios ->> v_clave)::uuid; END IF;
@@ -806,7 +809,7 @@ BEGIN
     v_clave := 'tratamientoId';
     IF p_cambios ? v_clave THEN v_tratamiento := (p_cambios ->> v_clave)::uuid; END IF;
     v_clave := 'sillonId';
-    IF p_cambios ? v_clave THEN v_sillon := (p_cambios ->> v_clave)::uuid; END IF;
+    IF v_hay_sillon THEN v_sillon_pedido := (p_cambios ->> v_clave)::uuid; END IF;
   EXCEPTION WHEN data_exception THEN
     RAISE EXCEPTION 'El cambio «%» no tiene un valor válido.', v_clave
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_cambios_invalidos',
@@ -819,22 +822,51 @@ BEGIN
     PERFORM app.validar_tratamiento_turno(v_tratamiento);
   END IF;
 
+  -- Un turno que ya terminó no cambia de sede, profesional, duración ni sillón.
+  v_terminado := pg_catalog.upper(v_t.rango) <= pg_catalog.now();
+  IF v_terminado THEN
+    FOR v_clave IN
+      SELECT c.campo FROM (VALUES
+        ('sedeId', v_sede IS DISTINCT FROM v_t.sede_id),
+        ('profesionalId', v_profesional IS DISTINCT FROM v_t.profesional_id),
+        ('duracionMin', v_duracion IS DISTINCT FROM v_t.duracion_min::integer),
+        ('sillonId', v_hay_sillon AND COALESCE(v_sillon_pedido,
+           app.sillon_fijo_turno(v_t.profesional_id, v_t.sede_id, v_t.inicio)) IS DISTINCT FROM v_t.sillon_id)
+      ) AS c(campo, cambia)
+      WHERE c.cambia
+      LIMIT 1
+    LOOP
+      RAISE EXCEPTION 'Ese turno ya terminó: no se cambia de sede, profesional, duración ni sillón.'
+        USING ERRCODE = 'object_not_in_prerequisite_state', CONSTRAINT = 'turno_terminado',
+              COLUMN = v_clave;
+    END LOOP;
+    v_hay_sillon := false;
+  END IF;
+
   v_mueve := (v_sede, v_profesional, v_inicio, v_duracion)
              IS DISTINCT FROM (v_t.sede_id, v_t.profesional_id, v_t.inicio, v_t.duracion_min::integer);
-  IF v_mueve THEN
-    -- Si el inicio no cambia, el corte del pasado no lo alcanza (un turno ya empezado se alarga).
-    SELECT h.sede_id, h.sillon_tramo_id INTO v_sede, v_sillon_tramo
-    FROM app.validar_horario_turno(
-      v_sede, v_profesional, v_inicio, v_duracion,
-      CASE WHEN v_inicio = v_t.inicio THEN LEAST(pg_catalog.now(), v_t.inicio) ELSE pg_catalog.now() END) h;
+  IF v_mueve AND NOT v_hay_sillon THEN
+    -- Sin la clave: el sillón fijo del tramo viejo (o ninguno) sigue al tramo nuevo; uno elegido a
+    -- mano se conserva si sigue en la misma sede.
+    v_fijo_viejo := app.sillon_fijo_turno(v_t.profesional_id, v_t.sede_id, v_t.inicio);
+    v_sillon_pedido := CASE
+      WHEN v_t.sillon_id IS NULL OR v_t.sillon_id = v_fijo_viejo
+           OR v_sede IS DISTINCT FROM v_t.sede_id THEN NULL
+      ELSE v_t.sillon_id END;
   END IF;
-  IF p_cambios ? 'sillonId' THEN
-    IF v_sillon IS NOT NULL
-       AND (v_sillon IS DISTINCT FROM v_t.sillon_id OR v_sede IS DISTINCT FROM v_t.sede_id) THEN
-      PERFORM app.validar_sillon_turno(v_sede, v_sillon);
+
+  IF v_mueve OR v_hay_sillon THEN
+    IF v_mueve THEN
+      PERFORM app.validar_paciente_turno(v_t.paciente_id);
     END IF;
-  ELSIF v_sede IS DISTINCT FROM v_t.sede_id THEN
-    v_sillon := v_sillon_tramo;
+    -- El corte del pasado se corre al inicio solo para un turno en curso que no cambia de inicio.
+    v_ahora := CASE WHEN v_inicio = v_t.inicio AND v_t.inicio <= pg_catalog.now() AND NOT v_terminado
+                    THEN v_t.inicio ELSE pg_catalog.now() END;
+    SELECT h.sede_id, h.sillon_id INTO v_sede, v_sillon
+    FROM app.validar_horario_turno(v_sede, v_profesional, v_inicio, v_duracion, v_sillon_pedido,
+                                   v_ahora) h;
+  ELSE
+    v_sillon := v_t.sillon_id;
   END IF;
 
   IF (v_sede, v_profesional, v_inicio, v_duracion, v_sillon, v_tratamiento, v_nota)
@@ -881,6 +913,7 @@ DECLARE
   v_t record;
   v_motivo text := NULLIF(pg_catalog.btrim(p_motivo), '');
 BEGIN
+  PERFORM pg_catalog.set_config('app.motivo_estado', '', true);
   PERFORM app.exigir_permiso_agenda('editar');
   IF p_estado = 'cancelada' THEN
     RAISE EXCEPTION 'Para cancelar un turno usá «Cancelar» (pide el motivo).'
@@ -952,6 +985,7 @@ DECLARE
   v_t record;
   v_motivo text := NULLIF(pg_catalog.btrim(p_motivo), '');
 BEGIN
+  PERFORM pg_catalog.set_config('app.motivo_estado', '', true);
   PERFORM app.exigir_permiso_agenda('anular');
   IF v_motivo IS NULL OR pg_catalog.char_length(v_motivo) NOT BETWEEN 3 AND 300 THEN
     RAISE EXCEPTION 'Contanos por qué se cancela el turno (3 a 300 letras).'
@@ -999,21 +1033,21 @@ CREATE OR REPLACE FUNCTION app.disponibilidad(
   p_sede_id uuid DEFAULT NULL,
   p_profesional_id uuid DEFAULT NULL,
   p_excluir_turno_id uuid DEFAULT NULL,
+  p_sillon_id uuid DEFAULT NULL,
   p_ahora timestamptz DEFAULT pg_catalog.now()
 ) RETURNS TABLE (profesional_id uuid, sede_id uuid, sillon_id uuid, inicio timestamptz, fin timestamptz)
   LANGUAGE plpgsql
   STABLE
+  SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $$
 #variable_conflict use_column
 DECLARE
   v_sedes uuid[];
+  v_sede_sillon uuid;
+  v_excluir uuid;
 BEGIN
-  IF app.clinica_actual() IS NULL
-     OR (NOT app.sesion_del_dueno() AND NOT app.tiene_permiso('agenda', 'ver')) THEN
-    RAISE EXCEPTION 'Tu rol no tiene el permiso que hace falta para esto (agenda:ver).'
-      USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'agenda_sin_permiso';
-  END IF;
+  PERFORM app.exigir_permiso_agenda('ver');
   IF p_fecha IS NULL OR NOT pg_catalog.isfinite(p_fecha) THEN
     RAISE EXCEPTION 'Elegí el día.'
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'agenda_rango', COLUMN = 'fecha';
@@ -1022,34 +1056,52 @@ BEGIN
     RAISE EXCEPTION 'La duración va de 15 minutos a 8 horas, en pasos de 15 minutos.'
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_duracion', COLUMN = 'duracionMin';
   END IF;
+  v_sedes := app.sedes_permitidas();
   IF p_sede_id IS NOT NULL THEN
-    IF NOT app.sede_permitida(p_sede_id) THEN
+    IF NOT (p_sede_id = ANY (v_sedes)) THEN
       RAISE EXCEPTION 'Esa sede no es una de tus sedes.'
         USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'sede_no_permitida', COLUMN = 'sedeId';
     END IF;
     v_sedes := ARRAY[p_sede_id];
-  ELSE
-    v_sedes := app.sedes_permitidas();
   END IF;
+  IF p_sillon_id IS NOT NULL THEN
+    SELECT x.sede_id INTO v_sede_sillon
+    FROM app.sillon x
+    WHERE x.clinica_id = app.clinica_actual() AND x.id = p_sillon_id AND x.activo;
+    IF NOT FOUND OR (p_sede_id IS NOT NULL AND v_sede_sillon <> p_sede_id) THEN
+      RAISE EXCEPTION 'Ese sillón no está disponible en esa sede: elegí otro.'
+        USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'turno_sillon_invalido',
+              COLUMN = 'sillonId';
+    END IF;
+    IF NOT (v_sede_sillon = ANY (v_sedes)) THEN
+      RAISE EXCEPTION 'Ese sillón es de una sede que no es tuya.'
+        USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'sede_no_permitida', COLUMN = 'sedeId';
+    END IF;
+  END IF;
+  -- excluir_turno solo cuenta si es un turno de una sede que quien pide puede ver.
+  SELECT t.id INTO v_excluir
+  FROM app.turno t
+  WHERE t.clinica_id = app.clinica_actual() AND t.id = p_excluir_turno_id
+    AND t.sede_id = ANY (app.sedes_permitidas());
 
-  -- MATERIALIZED: lo libre de cada tramo se calcula una vez, no una por cada inicio candidato.
+  -- MATERIALIZED: lo libre de cada grupo se calcula una vez, no una por cada inicio candidato.
   RETURN QUERY
     WITH v AS MATERIALIZED (
-      SELECT * FROM app.ventanas_turno(p_fecha, p_sede_id, p_profesional_id, true,
-                                       p_excluir_turno_id, COALESCE(p_ahora, pg_catalog.now())))
+      SELECT * FROM app.ventanas_turno(p_fecha, p_sede_id, p_profesional_id, true, v_excluir,
+                                       p_sillon_id, COALESCE(p_ahora, pg_catalog.now())))
     SELECT v.profesional_id, v.sede_id, v.sillon_id, s.i,
            s.i + pg_catalog.make_interval(mins => p_duracion_min)
     FROM v
     CROSS JOIN LATERAL pg_catalog.generate_series(
-      pg_catalog.date_bin('15 minutes', pg_catalog.lower(v.tramo), TIMESTAMPTZ '2000-01-01 00:00:00+00'),
-      pg_catalog.upper(v.tramo), interval '15 minutes') AS s(i)
+      pg_catalog.date_bin('15 minutes', pg_catalog.lower(v.tramos), TIMESTAMPTZ '2000-01-01 00:00:00+00'),
+      pg_catalog.upper(v.tramos), interval '15 minutes') AS s(i)
     WHERE v.sede_id = ANY (v_sedes)
       AND v.libre @> app.rango_turno(s.i, p_duracion_min)
     ORDER BY s.i, v.profesional_id, v.sede_id;
 END
 $$;
-COMMENT ON FUNCTION app.disponibilidad(date, integer, uuid, uuid, uuid, timestamptz) IS
-  'Huecos libres de ese día cada 15 minutos (agenda:ver, sedes permitidas): la misma regla que crear y mover (app.ventanas_turno), sin el turno p_excluir_turno_id.';
+COMMENT ON FUNCTION app.disponibilidad(date, integer, uuid, uuid, uuid, uuid, timestamptz) IS
+  'Huecos libres de ese día cada 15 minutos (agenda:ver, sedes permitidas): la misma regla que crear y mover (app.ventanas_turno), sin el turno p_excluir_turno_id y, con p_sillon_id, contando los turnos de ese sillón.';
 
 CREATE OR REPLACE FUNCTION app.agenda(
   p_desde date,
@@ -1059,6 +1111,7 @@ CREATE OR REPLACE FUNCTION app.agenda(
 ) RETURNS jsonb
   LANGUAGE plpgsql
   STABLE
+  SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -1067,28 +1120,26 @@ DECLARE
   v_sedes uuid[];
   v_ini timestamptz;
   v_fin timestamptz;
+  v_motivos boolean;
   v_turnos jsonb;
   v_horarios jsonb;
   v_profesionales jsonb;
 BEGIN
-  IF v_clinica IS NULL OR (NOT app.sesion_del_dueno() AND NOT app.tiene_permiso('agenda', 'ver')) THEN
-    RAISE EXCEPTION 'Tu rol no tiene el permiso que hace falta para esto (agenda:ver).'
-      USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'agenda_sin_permiso';
-  END IF;
+  PERFORM app.exigir_permiso_agenda('ver');
   IF p_desde IS NULL OR p_hasta IS NULL OR NOT pg_catalog.isfinite(p_desde)
-     OR NOT pg_catalog.isfinite(p_hasta) OR p_hasta < p_desde OR p_hasta - p_desde > 31 THEN
-    RAISE EXCEPTION 'Pedí la agenda de un rango de días válido (hasta un mes).'
+     OR NOT pg_catalog.isfinite(p_hasta) OR p_hasta < p_desde OR p_hasta - p_desde > 6 THEN
+    RAISE EXCEPTION 'Pedí la agenda de un rango de días válido (hasta una semana).'
       USING ERRCODE = 'invalid_parameter_value', CONSTRAINT = 'agenda_rango', COLUMN = 'hasta';
   END IF;
+  v_sedes := app.sedes_permitidas();
   IF p_sede_id IS NOT NULL THEN
-    IF NOT app.sede_permitida(p_sede_id) THEN
+    IF NOT (p_sede_id = ANY (v_sedes)) THEN
       RAISE EXCEPTION 'Esa sede no es una de tus sedes.'
         USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'sede_no_permitida', COLUMN = 'sedeId';
     END IF;
     v_sedes := ARRAY[p_sede_id];
-  ELSE
-    v_sedes := app.sedes_permitidas();
   END IF;
+  v_motivos := app.sesion_del_dueno() OR app.tiene_permiso('personal', 'ver');
   SELECT c.zona_horaria INTO STRICT v_zona FROM app.clinica c WHERE c.id = v_clinica;
   v_ini := p_desde::timestamp without time zone AT TIME ZONE v_zona;
   v_fin := (p_hasta + 1)::timestamp without time zone AT TIME ZONE v_zona;
@@ -1156,7 +1207,8 @@ BEGIN
              FROM tramos tr WHERE tr.profesional_id = p.id), '[]'::jsonb),
            'bloqueos', COALESCE((
              SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-                      'desde', app.iso_utc(b.desde), 'hasta', app.iso_utc(b.hasta), 'motivo', b.motivo)
+                      'desde', app.iso_utc(b.desde), 'hasta', app.iso_utc(b.hasta),
+                      'motivo', CASE WHEN v_motivos THEN b.motivo END)
                     ORDER BY b.desde, b.id)
              FROM app.profesional_bloqueo b
              WHERE b.clinica_id = p.clinica_id AND b.profesional_id = p.id AND b.deleted_at IS NULL
@@ -1175,11 +1227,12 @@ BEGIN
 END
 $$;
 COMMENT ON FUNCTION app.agenda(date, date, uuid, boolean) IS
-  'Agenda de un rango de días en la zona de la clínica (agenda:ver; una sede permitida o todas): turnos, profesionales con tramos por fecha y bloqueos, horario de cada sede por fecha. Forma de agendaSchema.';
+  'Agenda de hasta 7 días en la zona de la clínica (agenda:ver; una sede permitida o todas): turnos, profesionales con tramos por fecha y bloqueos (motivo con personal:ver), horario de cada sede por fecha. Forma de agendaSchema.';
 
 CREATE OR REPLACE FUNCTION app.turno_detalle(p_turno_id uuid) RETURNS jsonb
   LANGUAGE plpgsql
   STABLE
+  SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -1190,10 +1243,7 @@ DECLARE
   v_estados jsonb;
   v_alertas jsonb := '[]'::jsonb;
 BEGIN
-  IF v_clinica IS NULL OR (NOT app.sesion_del_dueno() AND NOT app.tiene_permiso('agenda', 'ver')) THEN
-    RAISE EXCEPTION 'Tu rol no tiene el permiso que hace falta para esto (agenda:ver).'
-      USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'agenda_sin_permiso';
-  END IF;
+  PERFORM app.exigir_permiso_agenda('ver');
   SELECT d.datos, d.sede_id, d.paciente_id INTO v_datos, v_sede, v_paciente
   FROM app.turnos_detallados() d WHERE d.id = p_turno_id;
   IF NOT FOUND THEN
@@ -1218,7 +1268,8 @@ BEGIN
   WHERE l.clinica_id = v_clinica AND l.turno_id = p_turno_id;
 
   -- Alertas del paciente con el mismo criterio que la ficha: con pacientes:ver; el detalle libre de
-  -- las derivadas solo con ficha_clinica:ver (lo resuelve app.alertas_medicas por RLS).
+  -- las derivadas solo con ficha_clinica:ver (lo resuelve app.alertas_medicas por RLS, que mira el
+  -- permiso del usuario del contexto también acá adentro).
   IF app.sesion_del_dueno() OR app.tiene_permiso('pacientes', 'ver') THEN
     SELECT COALESCE(pg_catalog.jsonb_agg(x.alerta ORDER BY x.grupo, x.orden), '[]'::jsonb)
       INTO v_alertas
@@ -1243,18 +1294,13 @@ COMMENT ON FUNCTION app.turno_detalle(uuid) IS
   'Un turno con su registro de estados y las alertas del paciente (turnoDetalleSchema). agenda:ver y sede permitida.';
 
 -- ---------------------------------------------------------------------------------------------
--- Permisos
+-- Permisos: solo las funciones que llama la API
 -- ---------------------------------------------------------------------------------------------
-GRANT EXECUTE ON FUNCTION app.iso_utc(timestamptz) TO app_api;
-GRANT EXECUTE ON FUNCTION app.sedes_permitidas() TO app_api;
-GRANT EXECUTE ON FUNCTION app.sede_permitida(uuid) TO app_api;
-GRANT EXECUTE ON FUNCTION app.ventanas_turno(date, uuid, uuid, boolean, uuid, timestamptz) TO app_api;
-GRANT EXECUTE ON FUNCTION app.turnos_detallados() TO app_api;
 GRANT EXECUTE ON FUNCTION app.crear_turno(uuid, uuid, timestamptz, integer, uuid, uuid, uuid, text, boolean, text) TO app_api;
 GRANT EXECUTE ON FUNCTION app.editar_turno(uuid, jsonb, boolean) TO app_api;
 GRANT EXECUTE ON FUNCTION app.cambiar_estado_turno(uuid, text, text) TO app_api;
 GRANT EXECUTE ON FUNCTION app.cancelar_turno(uuid, text) TO app_api;
-GRANT EXECUTE ON FUNCTION app.disponibilidad(date, integer, uuid, uuid, uuid, timestamptz) TO app_api;
+GRANT EXECUTE ON FUNCTION app.disponibilidad(date, integer, uuid, uuid, uuid, uuid, timestamptz) TO app_api;
 GRANT EXECUTE ON FUNCTION app.agenda(date, date, uuid, boolean) TO app_api;
 GRANT EXECUTE ON FUNCTION app.turno_detalle(uuid) TO app_api;
 

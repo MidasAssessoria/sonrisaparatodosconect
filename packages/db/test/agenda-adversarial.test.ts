@@ -71,12 +71,18 @@ describe('pasada adversarial como app_api', () => {
     await enTransaccion(api, ctxA(), async (c) => {
       for (const llamada of [
         `select app.validar_horario_turno(null, null, now(), 30)`,
-        `select app.validar_sillon_turno(null, null)`,
         `select app.validar_tratamiento_turno(null)`,
+        `select app.validar_paciente_turno(null)`,
         `select app.normalizar_nota_turno('x')`,
         `select app.bloquear_agenda_turno(gen_random_uuid(), null)`,
-        `select app.resumen_choque_turno(gen_random_uuid())`,
+        `select app.sillon_fijo_turno(null, null, now())`,
         `select app.lanzar_superposicion('x', null, null, null, null)`,
+        // Piezas comunes: ven toda la clínica (sin el filtro de sede de app_api), solo las usan las
+        // funciones de la agenda.
+        `select * from app.ventanas_turno(current_date)`,
+        `select * from app.turnos_detallados()`,
+        `select app.iso_utc(now())`,
+        `select app.rango_turno(now(), 30)`,
         `select app.revisar_paciente_ocupado(gen_random_uuid(), false)`,
         `select app.exigir_permiso_agenda('ver')`,
         `select app.proteger_turno()`,
@@ -97,6 +103,20 @@ describe('pasada adversarial como app_api', () => {
     });
     const detalle = await enA((tx) => obtenerTurno(tx, turnoA));
     expect(detalle.estados.at(-1)).toMatchObject({ estadoNuevo: 'confirmada', motivo: null });
+    // Tampoco en el alta de un turno.
+    const nuevo = await enA(async (tx) => {
+      await tx.execute(sql`select set_config('app.motivo_estado', 'Motivo inventado', true)`);
+      return crearTurno(tx, {
+        pacienteId: A.pacienteId,
+        profesionalId: A.profesionalId,
+        inicio: await enAsuncion(admin, D, '15:00'),
+        duracionMin: 30,
+        sedeId: A.sedeId,
+      });
+    });
+    expect((await enA((tx) => obtenerTurno(tx, nuevo))).estados).toMatchObject([
+      { estadoAnterior: null, estadoNuevo: 'agendada', motivo: null },
+    ]);
   });
 
   it('con la clínica de otro en el contexto, o un usuario de otra clínica, no hay agenda', async () => {
@@ -136,7 +156,7 @@ describe('pasada adversarial como app_api', () => {
         expect(await intentar(c, `select app.cancelar_turno($1, 'x x x')`, [turnoA])).toMatchObject(
           rechazo('42501', 'agenda_sin_permiso'),
         );
-        expect(await valor(c, 'select count(*)::int from app.turnos_detallados()')).toBe(0);
+        expect(await valor(c, 'select count(*)::int from app.turno')).toBe(0);
       });
     }
   });
@@ -234,27 +254,18 @@ describe('pasada adversarial como app_api', () => {
     });
   });
 
-  it('un turno de otra clínica no se cuela por el detalle de un choque ni por las piezas comunes', async () => {
-    // El mismo profesional de B a la misma hora no choca con nada de A.
-    const choque = await enTransaccion(api, ctxA(), (c) =>
-      valor<string | null>(
-        c,
-        'select app.resumen_choque_turno($1)::text',
-        [turnoB],
-      ).catch(() => 'sin permiso'),
-    );
-    expect(choque).toBe('sin permiso');
+  it('un turno de otra clínica no se ve ni por la tabla, ni por el detalle, ni por la disponibilidad', async () => {
     await enTransaccion(api, ctxA(), async (c) => {
+      expect(await valor(c, 'select count(*)::int from app.turno where id = $1', [turnoB])).toBe(0);
+      expect(await valor(c, 'select count(*)::int from app.turno')).toBeGreaterThan(0);
+      expect(await intentar(c, 'select app.turno_detalle($1)', [turnoB])).toMatchObject(
+        rechazo('P0002', 'turno_no_encontrado'),
+      );
       expect(
-        await valor(c, 'select count(*)::int from app.turnos_detallados() where id = $1', [turnoB]),
-      ).toBe(0);
-      expect(await valor(c, 'select count(*)::int from app.turnos_detallados()')).toBeGreaterThan(0);
-      expect(
-        await valor(
-          c,
-          'select count(*)::int from app.ventanas_turno($1::date, $2::uuid, $3::uuid)',
-          [D, B.sedeId, B.profesionalId],
-        ),
+        await valor(c, 'select count(*)::int from app.disponibilidad($1::date, 30, null, $2::uuid)', [
+          D,
+          B.profesionalId,
+        ]),
       ).toBe(0);
     });
   });

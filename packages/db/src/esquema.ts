@@ -344,8 +344,8 @@ export type RestriccionAnamnesis = (typeof RESTRICCIONES_ANAMNESIS)[number];
  * Nombres de regla del Sprint 5 (agenda, migraciones 0031–0032) que la base pone en el campo
  * `constraint` de sus errores; el campo del contrato que causó el error va en `column` (leelo con
  * `campoDeError`). Código entre paréntesis. Los tres de choque (`turno_profesional_superpuesto`,
- * `turno_sillon_superpuesto`, `turno_paciente_ocupado`) traen además el turno que choca en `detail`
- * (leelo con `choqueDeTurno`). Además, reglas que ya existían: `paciente_no_encontrado` (P0002,
+ * `turno_sillon_superpuesto`, `turno_paciente_ocupado`) traen además los ids del turno que choca en
+ * `detail` (leelo con `choqueDeTurno`). Además, reglas que ya existían: `paciente_no_encontrado` (P0002,
  * column pacienteId). Y restricciones reales que solo saltan si alguien escribe sin pasar por las
  * funciones (sesión del dueño de las tablas): los CHECK de turno (`turno_*_check`, 23514), las FK
  * (`turno_*_fkey`, 23503).
@@ -369,8 +369,14 @@ export const RESTRICCIONES_AGENDA = [
   'turno_fuera_de_horario_sede',
   /** (22023, column inicio) El profesional no atiende en esa sede a esa hora (fuera de sus tramos). */
   'turno_fuera_de_tramo',
-  /** (22023, column inicio) Toca un bloqueo del profesional (vacaciones, congreso). */
+  /** (22023, column inicio) Toca un bloqueo del profesional (el mensaje no dice el motivo). */
   'turno_en_bloqueo',
+  /**
+   * (22023, column inicio) Entra en los tramos del día pero cruza de un tramo a otro contiguo con
+   * otro sillón fijo («cruza el cambio de tramo de las 12:00»). Con el mismo sillón (o sin sillón)
+   * los tramos contiguos se unen y cabe.
+   */
+  'turno_cruza_tramo',
   /** (22023, column inicio) No cabe y no hay un motivo más preciso. */
   'turno_fuera_de_horario',
   /** (22023, column sedeId) Sin sede («Todas») y el profesional no atiende en ninguna a esa hora. */
@@ -403,6 +409,11 @@ export const RESTRICCIONES_AGENDA = [
   'agenda_rango',
   /** (55000) Mover o corregir un turno que no está agendado ni confirmado. */
   'turno_no_editable',
+  /**
+   * (55000, column = el campo) Cambiar sede, profesional, duración o sillón de un turno que ya
+   * terminó (fin <= ahora).
+   */
+  'turno_terminado',
   /** (55000) Cambiar un turno cancelado o ausente (son finales: no se reactivan). */
   'turno_estado_final',
   /**

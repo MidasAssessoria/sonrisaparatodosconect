@@ -140,6 +140,9 @@ describe('RLS en todo el schema app', () => {
       { tabla: 'paciente_alerta', politica: 'paciente_alerta_inactiva_ver', cmd: 'SELECT' },
       { tabla: 'paciente_nota', politica: 'paciente_nota_editar_ver', cmd: 'UPDATE' },
       { tabla: 'paciente_nota', politica: 'paciente_nota_escribir_ver', cmd: 'INSERT' },
+      // 0031: app_api solo ve los turnos de sus sedes (y su registro de estados).
+      { tabla: 'turno', politica: 'turno_sede_permitida', cmd: 'SELECT' },
+      { tabla: 'turno_estado_log', politica: 'turno_estado_log_sede_permitida', cmd: 'SELECT' },
     ]);
     // La de auditoría mira el módulo de la fila contra los módulos con «ver» del usuario.
     const [auditoria] = await consultar<{ qual: string }>(
@@ -147,12 +150,23 @@ describe('RLS en todo el schema app', () => {
     );
     expect(auditoria?.qual).toMatch(/modulos_con_accion\('ver'::text\)/);
     // Todas exceptúan solo a una SESIÓN del dueño (como las defensas): current_user y session_user.
+    // Salvo las de sede de la agenda, que son solo para app_api (las funciones SECURITY DEFINER de
+    // la agenda corren como el dueño y ven toda la clínica a propósito).
     const sinExcepcion = await consultar<{ politica: string }>(
       `select policyname as politica from pg_policies
-       where schemaname = 'app' and permissive = 'RESTRICTIVE'
+       where schemaname = 'app' and permissive = 'RESTRICTIVE' and roles <> '{app_api}'::name[]
          and coalesce(qual, with_check) !~ 'sesion_del_dueno\\(\\)'`,
     );
     expect(sinExcepcion).toEqual([]);
+    const soloApi = await consultar<{ politica: string; qual: string }>(
+      `select policyname as politica, qual from pg_policies
+       where schemaname = 'app' and roles = '{app_api}'::name[] order by 1`,
+    );
+    expect(soloApi.map((p) => p.politica)).toEqual([
+      'turno_estado_log_sede_permitida',
+      'turno_sede_permitida',
+    ]);
+    expect(soloApi[1]?.qual).toMatch(/sedes_permitidas\(\)/);
     const [cuerpo] = await consultar<{ src: string }>(
       `select prosrc as src from pg_proc where oid = 'app.sesion_del_dueno()'::regprocedure`,
     );
@@ -409,15 +423,11 @@ describe('privilegios', () => {
         'app.cambiar_estado_turno(uuid,text,text)',
         'app.cancelar_turno(uuid,text)',
         'app.crear_turno(uuid,uuid,timestamp with time zone,integer,uuid,uuid,uuid,text,boolean,text)',
-        'app.disponibilidad(date,integer,uuid,uuid,uuid,timestamp with time zone)',
+        'app.disponibilidad(date,integer,uuid,uuid,uuid,uuid,timestamp with time zone)',
         'app.editar_turno(uuid,jsonb,boolean)',
-        'app.iso_utc(timestamp with time zone)',
-        'app.rango_turno(timestamp with time zone,integer)',
         'app.sede_permitida(uuid)',
         'app.sedes_permitidas()',
         'app.turno_detalle(uuid)',
-        'app.turnos_detallados()',
-        'app.ventanas_turno(date,uuid,uuid,boolean,uuid,timestamp with time zone)',
       ].sort(),
     );
   });
@@ -464,10 +474,6 @@ describe('privilegios', () => {
           'turno_detalle',
           'sedes_permitidas',
           'sede_permitida',
-          'ventanas_turno',
-          'turnos_detallados',
-          'iso_utc',
-          'rango_turno',
           'crear_turno',
           'editar_turno',
           'cambiar_estado_turno',
@@ -509,18 +515,15 @@ describe('privilegios', () => {
       // permiso del actor, contexto de clínica y app.proteger_anamnesis en cada fila).
       'app.guardar_anamnesis(uuid,integer,text,jsonb,text,text,boolean,uuid,boolean,integer,integer,integer,numeric)': true,
       'app.reemplazar_preguntas_anamnesis(jsonb)': true,
-      // 0032: lecturas con RLS y los chequeos de permiso y sede adentro.
-      'app.agenda(date,date,uuid,boolean)': false,
-      'app.disponibilidad(date,integer,uuid,uuid,uuid,timestamp with time zone)': false,
-      'app.turno_detalle(uuid)': false,
+      // 0031: las sedes del usuario del contexto, con RLS.
       'app.sedes_permitidas()': false,
       'app.sede_permitida(uuid)': false,
-      'app.ventanas_turno(date,uuid,uuid,boolean,uuid,timestamp with time zone)': false,
-      'app.turnos_detallados()': false,
-      'app.iso_utc(timestamp with time zone)': false,
-      'app.rango_turno(timestamp with time zone,integer)': false,
-      // 0032: app_api no escribe turno ni su registro; estas cuatro sí, con todas las reglas
-      // (permiso y sede del actor, horario, estados) y con RLS (FORCE).
+      // 0032: app_api no escribe turno y solo ve los de sus sedes; las funciones de la agenda
+      // escriben y ven toda la clínica (los choques con otras sedes), con todas las reglas (permiso
+      // y sede del actor, horario, estados) y con RLS por clínica (FORCE).
+      'app.agenda(date,date,uuid,boolean)': true,
+      'app.disponibilidad(date,integer,uuid,uuid,uuid,uuid,timestamp with time zone)': true,
+      'app.turno_detalle(uuid)': true,
       'app.crear_turno(uuid,uuid,timestamp with time zone,integer,uuid,uuid,uuid,text,boolean,text)': true,
       'app.editar_turno(uuid,jsonb,boolean)': true,
       'app.cambiar_estado_turno(uuid,text,text)': true,
@@ -595,7 +598,10 @@ describe('funciones', () => {
         'app.reemplazar_preguntas_anamnesis(jsonb)',
         // 0019: mantiene el índice de búsqueda (app_api no escribe paciente_busqueda).
         'app.indexar_paciente()',
-        // 0032: las únicas escrituras de la agenda.
+        // 0032: la agenda (escrituras y lecturas que ven toda la clínica).
+        'app.agenda(date,date,uuid,boolean)',
+        'app.disponibilidad(date,integer,uuid,uuid,uuid,uuid,timestamp with time zone)',
+        'app.turno_detalle(uuid)',
         'app.crear_turno(uuid,uuid,timestamp with time zone,integer,uuid,uuid,uuid,text,boolean,text)',
         'app.editar_turno(uuid,jsonb,boolean)',
         'app.cambiar_estado_turno(uuid,text,text)',
