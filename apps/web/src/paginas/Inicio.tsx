@@ -4,9 +4,13 @@ import { RUTA_SEGURIDAD } from '../armazon/Armazon.js';
 import { useTextos } from '../i18n/idioma.js';
 import { MODULOS_WEB, moduloVisible } from '../modulos.js';
 import { useSesionLista } from '../sesion/ProveedorSesion.js';
+import { TurnosHoy } from './agenda/TurnosHoy.js';
 import { infoEstadoSede } from './sedes/estadoSede.js';
 
-/** Inicio provisional del Sprint 1: saludo, contexto de trabajo y accesos a lo que ya existe. */
+/**
+ * Inicio: saludo, contexto de trabajo, turnos de hoy (con `agenda:ver`) y accesos a lo que ya
+ * existe.
+ */
 export function Inicio() {
   const t = useTextos();
   const navegar = useNavigate();
@@ -56,6 +60,8 @@ export function Inicio() {
           </div>
         </dl>
       </section>
+
+      {puede('agenda', 'ver') ? <TurnosHoy /> : null}
 
       <section className="w-seccion" aria-labelledby="w-inicio-accesos">
         <h2 id="w-inicio-accesos" className="w-seccion__titulo">

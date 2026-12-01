@@ -1,5 +1,20 @@
 import {
   agendaConfigSchema,
+  agendaSchema,
+  disponibilidadSchema,
+  opcionesAgendaSchema,
+  turnoDetalleSchema,
+  turnoSchema,
+  errorPacienteOcupadoSchema,
+  type Agenda,
+  type CancelarTurno,
+  type CambiarEstadoTurno,
+  type Disponibilidad,
+  type OpcionesAgenda,
+  type Turno,
+  type TurnoDetalle,
+  crearTurnoSchema,
+  editarTurnoSchema,
   alertaManualSchema,
   anamnesisSchema,
   catalogoPreguntasSchema,
@@ -78,6 +93,7 @@ import { z } from 'zod';
 import {
   ErrorCiDuplicada,
   ErrorConecta,
+  ErrorPacienteOcupado,
   TEXTO_DEMASIADOS_PEDIDOS,
   TEXTO_SERVICIO_NO_DISPONIBLE,
 } from './errores.js';
@@ -176,6 +192,50 @@ function errorCiDuplicada(estado: number, cuerpo: unknown): ErrorConecta | undef
   }
   if (!detalles.some((d) => d.campo === 'ci')) return undefined;
   return new ErrorCiDuplicada(base.data.mensaje, null, detalles);
+}
+
+/** Cuerpo de `POST /turnos` (lo que se manda, antes de los valores por defecto). */
+export type NuevoTurno = z.input<typeof crearTurnoSchema>;
+/** Cuerpo de `PATCH /turnos/:id`. */
+export type CambiosTurno = z.input<typeof editarTurnoSchema>;
+
+/** Parámetros de `GET /agenda` (`hasta` incluido, hasta 7 días; sin `sedeId` = todas). */
+export interface ConsultaAgendaWeb {
+  desde: string;
+  hasta: string;
+  sedeId?: string | undefined;
+  incluirCancelados?: boolean | undefined;
+}
+
+/** Parámetros de `GET /disponibilidad`. */
+export interface ConsultaDisponibilidadWeb {
+  fecha: string;
+  duracionMin: number;
+  sedeId?: string | undefined;
+  profesionalId?: string | undefined;
+  /** Al mover: ese turno no cuenta como ocupado. */
+  excluirTurnoId?: string | undefined;
+}
+
+/**
+ * 409 de `POST /turnos` o `PATCH /turnos/:id` porque el paciente ya tiene otro turno que se pisa
+ * (`detalles: [{ campo: 'confirmarPacienteOcupado' }]`, con el turno en `existente`) →
+ * `ErrorPacienteOcupado`. El 409 de superposición (profesional o sillón) es un conflicto común
+ * con el mensaje de la API.
+ */
+function errorPacienteOcupado(estado: number, cuerpo: unknown): ErrorConecta | undefined {
+  if (estado !== 409) return undefined;
+  const base = errorApiSchema.safeParse(cuerpo);
+  if (!base.success || base.data.codigo !== 'conflicto') return undefined;
+  const detalles = base.data.detalles ?? [];
+  if (!detalles.some((d) => d.campo === 'confirmarPacienteOcupado')) return undefined;
+  // `existente` llega `null` si quien pide no ve la sede del otro turno (contrato).
+  const conExistente = errorPacienteOcupadoSchema.safeParse(cuerpo);
+  return new ErrorPacienteOcupado(
+    base.data.mensaje,
+    conExistente.success ? conExistente.data.existente : null,
+    detalles,
+  );
 }
 
 /** Parámetros de una consulta, sin los vacíos. */
@@ -694,6 +754,76 @@ export function crearClienteApi(opciones: OpcionesClienteApi) {
         ruta: `/pacientes/${seg(pid)}/historial${consultaComoTexto({ ...consulta })}`,
         esquema: paginaHistorialSchema,
       }),
+    /**
+     * Agenda y turnos (contrato/agenda.ts). Todo es por sede: la API responde 403
+     * `sede_no_permitida` si se pide una sede que el usuario no ve.
+     */
+    turnos: {
+      agenda: (c: ConsultaAgendaWeb): Promise<Agenda> =>
+        pedir({
+          metodo: 'GET',
+          ruta: `/agenda${consultaComoTexto({
+            desde: c.desde,
+            hasta: c.hasta,
+            sedeId: c.sedeId,
+            incluirCancelados: c.incluirCancelados ? '1' : undefined,
+          })}`,
+          esquema: agendaSchema,
+        }),
+      /** Lo que el formulario de turno necesita elegir (no exige `personal:ver`). */
+      opciones: (sedeId?: string): Promise<OpcionesAgenda> =>
+        pedir({
+          metodo: 'GET',
+          ruta: `/agenda/opciones${consultaComoTexto({ sedeId })}`,
+          esquema: opcionesAgendaSchema,
+        }),
+      disponibilidad: (c: ConsultaDisponibilidadWeb): Promise<Disponibilidad> =>
+        pedir({
+          metodo: 'GET',
+          ruta: `/disponibilidad${consultaComoTexto({
+            fecha: c.fecha,
+            duracionMin: c.duracionMin,
+            sedeId: c.sedeId,
+            profesionalId: c.profesionalId,
+            excluirTurnoId: c.excluirTurnoId,
+          })}`,
+          esquema: disponibilidadSchema,
+        }),
+      /** 409 de superposición: `ErrorConecta`; 409 de paciente ocupado: `ErrorPacienteOcupado`. */
+      crear: (datos: NuevoTurno): Promise<Turno> =>
+        pedir({
+          metodo: 'POST',
+          ruta: '/turnos',
+          cuerpo: datos,
+          esquema: turnoSchema,
+          errorPropio: errorPacienteOcupado,
+        }),
+      obtener: (id: string): Promise<TurnoDetalle> =>
+        pedir({ metodo: 'GET', ruta: `/turnos/${seg(id)}`, esquema: turnoDetalleSchema }),
+      /** Mover o corregir (agendada o confirmada). Mismos 409 que al crear. */
+      editar: (id: string, datos: CambiosTurno): Promise<Turno> =>
+        pedir({
+          metodo: 'PATCH',
+          ruta: `/turnos/${seg(id)}`,
+          cuerpo: datos,
+          esquema: turnoSchema,
+          errorPropio: errorPacienteOcupado,
+        }),
+      cambiarEstado: (id: string, datos: CambiarEstadoTurno): Promise<TurnoDetalle> =>
+        pedir({
+          metodo: 'POST',
+          ruta: `/turnos/${seg(id)}/estado`,
+          cuerpo: datos,
+          esquema: turnoDetalleSchema,
+        }),
+      cancelar: (id: string, baja: CancelarTurno): Promise<TurnoDetalle> =>
+        pedir({
+          metodo: 'POST',
+          ruta: `/turnos/${seg(id)}/cancelar`,
+          cuerpo: baja,
+          esquema: turnoDetalleSchema,
+        }),
+    },
     /** Buscador global: hasta 6 pacientes activos. Con menos de 2 caracteres no hace falta pedir. */
     buscar: (q: string): Promise<PacienteResumen[]> =>
       pedir({

@@ -1,4 +1,4 @@
-import type { CodigoError, PacienteResumen } from '@conecta/shared';
+import type { CodigoError, PacienteResumen, Turno } from '@conecta/shared';
 
 /**
  * Códigos que ve la web. Los de la API (`CodigoError`) más dos propios:
@@ -49,6 +49,21 @@ export class ErrorCiDuplicada extends ErrorConecta {
   constructor(mensaje: string, existente: PacienteResumen | null, detalles: DetalleCampo[] = []) {
     super('conflicto', mensaje, { estado: 409, detalles });
     this.name = 'ErrorCiDuplicada';
+    this.existente = existente;
+  }
+}
+
+/**
+ * 409 porque el PACIENTE ya tiene otro turno que se pisa (contrato/agenda.ts): es un aviso, no un
+ * bloqueo. Para guardar igual se reenvía con `confirmarPacienteOcupado: true`. `existente` es ese
+ * otro turno, o `null` si la API no lo mandó.
+ */
+export class ErrorPacienteOcupado extends ErrorConecta {
+  readonly existente: Turno | null;
+
+  constructor(mensaje: string, existente: Turno | null, detalles: DetalleCampo[] = []) {
+    super('conflicto', mensaje, { estado: 409, detalles });
+    this.name = 'ErrorPacienteOcupado';
     this.existente = existente;
   }
 }
