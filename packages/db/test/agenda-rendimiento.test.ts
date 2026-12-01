@@ -13,7 +13,11 @@ import {
   obtenerTurno,
   type TransaccionConecta,
 } from '../src/index.js';
-import { crearClinicaDePrueba, crearUsuarioDePrueba, type ClinicaDePrueba } from '../src/pruebas/index.js';
+import {
+  crearClinicaDePrueba,
+  crearUsuarioDePrueba,
+  type ClinicaDePrueba,
+} from '../src/pruebas/index.js';
 import { seCrea, ZONA } from './agenda-ayudas.js';
 import { enTransaccion, nuevoPool, urls, valor } from './ayudas.js';
 
@@ -145,9 +149,11 @@ beforeAll(async () => {
           `select to_char((now() at time zone '${ZONA}')::date
                           - (extract(isodow from now() at time zone '${ZONA}')::int - 1), 'YYYY-MM-DD')`,
         ),
-        turnos: await valor<number>(c, 'select count(*)::int from app.turno where clinica_id = $1', [
-          id,
-        ]),
+        turnos: await valor<number>(
+          c,
+          'select count(*)::int from app.turno where clinica_id = $1',
+          [id],
+        ),
         pacienteLibre: libre.rows[0]!.id,
       };
     },
@@ -170,7 +176,9 @@ describe('rendimiento de la agenda (~20.000 turnos en 6 meses)', () => {
   it('la semana de una sede, la de todas, la disponibilidad de un día y crear responden rápido', async () => {
     expect(turnos).toBeGreaterThan(15_000);
     const semana = { desde: lunes, hasta: sumarDias(lunes, 5) };
-    const deUnaSede = await enClinica((tx) => consultarAgenda(tx, { ...semana, sedeId: sedes[0]! }));
+    const deUnaSede = await enClinica((tx) =>
+      consultarAgenda(tx, { ...semana, sedeId: sedes[0]! }),
+    );
     // 4 profesionales × 6 días × ~16 turnos (sin los cancelados).
     expect(deUnaSede.turnos.length).toBeGreaterThan(250);
     expect(deUnaSede.profesionales).toHaveLength(4);
@@ -188,7 +196,9 @@ describe('rendimiento de la agenda (~20.000 turnos en 6 meses)', () => {
     );
     const dia = sumarDias(lunes, 9); // miércoles de la semana que viene
     resultados['disponibilidad día una sede'] = await medir(() =>
-      enClinica((tx) => consultarDisponibilidad(tx, { fecha: dia, duracionMin: 30, sedeId: sedes[0]! })),
+      enClinica((tx) =>
+        consultarDisponibilidad(tx, { fecha: dia, duracionMin: 30, sedeId: sedes[0]! }),
+      ),
     );
     resultados['disponibilidad día todas'] = await medir(() =>
       enClinica((tx) => consultarDisponibilidad(tx, { fecha: dia, duracionMin: 60 })),
@@ -217,7 +227,9 @@ describe('rendimiento de la agenda (~20.000 turnos en 6 meses)', () => {
       );
     }
     const unTurno = deUnaSede.turnos[0]!.id;
-    resultados['detalle de un turno'] = await medir(() => enClinica((tx) => obtenerTurno(tx, unTurno)));
+    resultados['detalle de un turno'] = await medir(() =>
+      enClinica((tx) => obtenerTurno(tx, unTurno)),
+    );
     if (SALIDA_RENDIMIENTO) {
       appendFileSync(
         SALIDA_RENDIMIENTO,

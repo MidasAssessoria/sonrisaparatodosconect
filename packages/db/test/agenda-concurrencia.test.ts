@@ -144,7 +144,11 @@ describe(`${PEDIDOS} pedidos simultáneos`, () => {
       ),
     ).toBe(true);
     expect(
-      await activosEntre(inicio, await enAsuncion(admin, D, '10:30'), `profesional_id = '${A.profesionalId}'`),
+      await activosEntre(
+        inicio,
+        await enAsuncion(admin, D, '10:30'),
+        `profesional_id = '${A.profesionalId}'`,
+      ),
     ).toBe(1);
   });
 
@@ -176,7 +180,11 @@ describe(`${PEDIDOS} pedidos simultáneos`, () => {
       ),
     ).toBe(true);
     expect(
-      await activosEntre(inicio, await enAsuncion(admin, D, '12:45'), `sillon_id = '${A.sillonId}'`),
+      await activosEntre(
+        inicio,
+        await enAsuncion(admin, D, '12:45'),
+        `sillon_id = '${A.sillonId}'`,
+      ),
     ).toBe(1);
   });
 
@@ -243,7 +251,11 @@ describe(`${PEDIDOS} pedidos simultáneos`, () => {
     expect(r.otros).toEqual([]);
     expect(r.choques.every((c) => c.restriccion === 'turno_profesional_superpuesto')).toBe(true);
     expect(
-      await activosEntre(inicio, await enAsuncion(admin, D, '20:30'), `profesional_id = '${profesionalId}'`),
+      await activosEntre(
+        inicio,
+        await enAsuncion(admin, D, '20:30'),
+        `profesional_id = '${profesionalId}'`,
+      ),
     ).toBeLessThanOrEqual(1);
     // La cancelación siempre termina bien.
     expect(r.creados).toContain('cancelado');

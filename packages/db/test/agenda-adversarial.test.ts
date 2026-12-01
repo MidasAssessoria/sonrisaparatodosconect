@@ -6,7 +6,12 @@
  */
 import { sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { cambiarEstadoTurno, crearTurno, obtenerTurno, type TransaccionConecta } from '../src/index.js';
+import {
+  cambiarEstadoTurno,
+  crearTurno,
+  obtenerTurno,
+  type TransaccionConecta,
+} from '../src/index.js';
 import {
   crearAgendaDePrueba,
   crearTratamientoDePrueba,
@@ -194,10 +199,11 @@ describe('pasada adversarial como app_api', () => {
         ]),
       ).toMatchObject(rechazo('P0002', 'paciente_no_encontrado'));
       expect(
-        await intentar(c, `select app.crear_turno($1, $2, $3, 30, null, null, null, null, false, 'pirata')`, [
-          ...base,
-          await enAsuncion(admin, D, '10:00'),
-        ]),
+        await intentar(
+          c,
+          `select app.crear_turno($1, $2, $3, 30, null, null, null, null, false, 'pirata')`,
+          [...base, await enAsuncion(admin, D, '10:00')],
+        ),
       ).toMatchObject(rechazo('22023', 'turno_origen'));
       for (const llamada of [
         `select app.agenda(current_date, current_date + 1000)`,
@@ -248,7 +254,10 @@ describe('pasada adversarial como app_api', () => {
       // Lo que parece SQL en la nota se guarda tal cual.
       const nota = `'); delete from app.turno; --`;
       expect(
-        await intentar(c, 'select app.editar_turno($1, $2::jsonb)', [turnoA, JSON.stringify({ nota })]),
+        await intentar(c, 'select app.editar_turno($1, $2::jsonb)', [
+          turnoA,
+          JSON.stringify({ nota }),
+        ]),
       ).toMatchObject({ ok: true });
       expect(await valor(c, 'select nota from app.turno where id = $1', [turnoA])).toBe(nota);
     });
@@ -262,10 +271,11 @@ describe('pasada adversarial como app_api', () => {
         rechazo('P0002', 'turno_no_encontrado'),
       );
       expect(
-        await valor(c, 'select count(*)::int from app.disponibilidad($1::date, 30, null, $2::uuid)', [
-          D,
-          B.profesionalId,
-        ]),
+        await valor(
+          c,
+          'select count(*)::int from app.disponibilidad($1::date, 30, null, $2::uuid)',
+          [D, B.profesionalId],
+        ),
       ).toBe(0);
     });
   });

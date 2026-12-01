@@ -122,7 +122,9 @@ describe('bordes de horario', () => {
         restriccion: 'turno_fuera_de_horario_sede',
         campo: 'inicio',
       });
-      expect(f.mensaje).toBe('Ese horario está fuera del horario de Centro (ese día atiende de 08:00 a 18:00).');
+      expect(f.mensaje).toBe(
+        'Ese horario está fuera del horario de Centro (ese día atiende de 08:00 a 18:00).',
+      );
     }
   });
 
@@ -167,7 +169,9 @@ describe('bordes de horario', () => {
     const f = await fallo(intentar(L, '09:00', 30));
     expect(f).toMatchObject({ codigo: '22023', restriccion: 'turno_en_bloqueo', campo: 'inicio' });
     // El motivo no va en el mensaje (puede ser una licencia médica; el mensaje queda en el log).
-    expect(f.mensaje).toMatch(/^Dr\. Partido tiene la agenda bloqueada de \d\d\/\d\d 09:29 a \d\d\/\d\d 09:30\.$/);
+    expect(f.mensaje).toMatch(
+      /^Dr\. Partido tiene la agenda bloqueada de \d\d\/\d\d 09:29 a \d\d\/\d\d 09:30\.$/,
+    );
     expect(f.mensaje).not.toContain('laboratorio');
     await intentar(L, '09:30', 30);
     await intentar(L, '08:15', 15);
@@ -243,7 +247,12 @@ describe('bordes de horario', () => {
 
   it('con «Todas» y un profesional en dos sedes el mismo día, tampoco divergen', async () => {
     const { sedeId: otra } = await crearSedeDePrueba(admin, clinicaId, { nombre: 'Norte' });
-    await crearHorarioSedeDePrueba(admin, { clinicaId, sedeId: otra, desde: '07:00', hasta: '21:00' });
+    await crearHorarioSedeDePrueba(admin, {
+      clinicaId,
+      sedeId: otra,
+      desde: '07:00',
+      hasta: '21:00',
+    });
     const { profesionalId: viajero } = await crearProfesionalDePrueba(admin, { clinicaId });
     await crearTramoDePrueba(admin, {
       clinicaId,
@@ -401,7 +410,12 @@ describe('tramos contiguos y sillones', () => {
       hasta: '16:00',
     });
     const conSillon = await enC((tx) =>
-      consultarDisponibilidad(tx, { fecha: M, duracionMin: 30, profesionalId: libre, sillonId: sillon2 }),
+      consultarDisponibilidad(tx, {
+        fecha: M,
+        duracionMin: 30,
+        profesionalId: libre,
+        sillonId: sillon2,
+      }),
     );
     const inicios = conSillon.huecos.map((h) => h.inicio);
     expect(conSillon.huecos.every((h) => h.sillonId === sillon2)).toBe(true);

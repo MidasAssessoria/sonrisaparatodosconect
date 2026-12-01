@@ -12,7 +12,11 @@ import {
   obtenerTurno,
   type TransaccionConecta,
 } from '../src/index.js';
-import { crearAgendaDePrueba, crearTurnoDePrueba, type AgendaDePrueba } from '../src/pruebas/index.js';
+import {
+  crearAgendaDePrueba,
+  crearTurnoDePrueba,
+  type AgendaDePrueba,
+} from '../src/pruebas/index.js';
 import { como, fallo, falloDe } from './agenda-ayudas.js';
 import { enTransaccion, intentar, nuevoPool, rechazo, urls, valor } from './ayudas.js';
 
@@ -29,8 +33,7 @@ function esperado(desde: EstadoTurno, hacia: (typeof DESTINOS)[number], conMotiv
   if (hacia === 'ausente') {
     return desde === 'agendada' || desde === 'confirmada' ? 'ok' : 'turno_transicion_invalida';
   }
-  const atras =
-    ACTIVOS.indexOf(hacia) < ACTIVOS.indexOf(desde);
+  const atras = ACTIVOS.indexOf(hacia) < ACTIVOS.indexOf(desde);
   return atras && !conMotivo ? 'turno_retroceso_sin_motivo' : 'ok';
 }
 
@@ -117,7 +120,11 @@ describe('transiciones de estado', () => {
     });
     expect(
       await fallo(enA((tx) => cambiarEstadoTurno(tx, turnoId, { estado: 'ausente' }))),
-    ).toMatchObject({ codigo: '55000', restriccion: 'turno_ausente_antes_de_hora', campo: 'estado' });
+    ).toMatchObject({
+      codigo: '55000',
+      restriccion: 'turno_ausente_antes_de_hora',
+      campo: 'estado',
+    });
     const cancelar = await fallo(
       enA((tx) =>
         tx.execute(
@@ -152,7 +159,7 @@ describe('transiciones de estado', () => {
         await enA((tx) => cancelarTurno(tx, id, '  El paciente avisó que no viene  '));
         obtenido = 'ok';
       } catch (error) {
-        obtenido = (falloDe(error)).restriccion ?? '?';
+        obtenido = falloDe(error).restriccion ?? '?';
       }
       expect({ desde, obtenido }).toEqual({
         desde,
@@ -203,9 +210,7 @@ describe('registro de estados', () => {
       expect(await enA((tx) => cambiarEstadoTurno(tx, id, { estado, motivo }))).toBe(true);
     }
     const detalle = await enA((tx) => obtenerTurno(tx, id));
-    expect(
-      detalle.estados.map((e) => [e.estadoAnterior, e.estadoNuevo, e.motivo, e.por]),
-    ).toEqual([
+    expect(detalle.estados.map((e) => [e.estadoAnterior, e.estadoNuevo, e.motivo, e.por])).toEqual([
       [null, 'agendada', null, null],
       ['agendada', 'confirmada', null, recepcion],
       ['confirmada', 'en sala', null, recepcion],
@@ -238,7 +243,9 @@ describe('registro de estados', () => {
     const id = await turnoPasado('confirmada');
     const filas = async () =>
       enTransaccion(admin, { clinica: A.clinica.clinicaId, usuario: A.clinica.duenoId }, (c) =>
-        valor<number>(c, 'select count(*)::int from app.turno_estado_log where turno_id = $1', [id]),
+        valor<number>(c, 'select count(*)::int from app.turno_estado_log where turno_id = $1', [
+          id,
+        ]),
       );
     expect(await filas()).toBe(2);
     await enTransaccion(
@@ -262,9 +269,11 @@ describe('registro de estados', () => {
       { clinica: A.clinica.clinicaId, usuario: A.clinica.duenoId },
       async (c) => {
         expect(
-          await intentar(c, `update app.turno_estado_log set motivo = 'tocado' where turno_id = $1`, [
-            id,
-          ]),
+          await intentar(
+            c,
+            `update app.turno_estado_log set motivo = 'tocado' where turno_id = $1`,
+            [id],
+          ),
         ).toMatchObject(rechazo('42501'));
         expect(
           await intentar(c, 'delete from app.turno_estado_log where turno_id = $1', [id]),

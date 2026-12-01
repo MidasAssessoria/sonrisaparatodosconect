@@ -117,12 +117,16 @@ describe('permiso por módulo en la base', () => {
     )) {
       expect((await fallo(comoQuien('sinEditar', intento))).restriccion).toBe('agenda_sin_permiso');
     }
-    expect(await comoQuien('sinEditar', (tx) => cancelarTurno(tx, propio, 'Se canceló'))).toBe(true);
-    // Asistente: ver, crear y editar, pero no anular.
-    const otro = await comoQuien('asistente', async (tx) => crearTurno(tx, await datos(A, '11:30')));
-    expect(await comoQuien('asistente', (tx) => cambiarEstadoTurno(tx, otro, { estado: 'confirmada' }))).toBe(
+    expect(await comoQuien('sinEditar', (tx) => cancelarTurno(tx, propio, 'Se canceló'))).toBe(
       true,
     );
+    // Asistente: ver, crear y editar, pero no anular.
+    const otro = await comoQuien('asistente', async (tx) =>
+      crearTurno(tx, await datos(A, '11:30')),
+    );
+    expect(
+      await comoQuien('asistente', (tx) => cambiarEstadoTurno(tx, otro, { estado: 'confirmada' })),
+    ).toBe(true);
     expect(
       (await fallo(comoQuien('asistente', (tx) => cancelarTurno(tx, otro, 'Se canceló'))))
         .restriccion,
@@ -158,18 +162,20 @@ describe('permiso por módulo en la base', () => {
     ]) {
       await enTransaccion(api, contexto, async (c) => {
         expect(
-          await intentar(
-            c,
-            'select app.crear_turno($1, $2, $3, $4, $5)',
-            [d.pacienteId, d.profesionalId, d.inicio, 30, d.sedeId],
-          ),
+          await intentar(c, 'select app.crear_turno($1, $2, $3, $4, $5)', [
+            d.pacienteId,
+            d.profesionalId,
+            d.inicio,
+            30,
+            d.sedeId,
+          ]),
         ).toMatchObject(rechazo('42501', 'agenda_sin_permiso'));
         expect(
           await intentar(c, `select app.cancelar_turno($1, 'Sin permiso')`, [turnoA]),
         ).toMatchObject(rechazo('42501', 'agenda_sin_permiso'));
-        expect(
-          await intentar(c, `select app.agenda(current_date, current_date)`),
-        ).toMatchObject(rechazo('42501', 'agenda_sin_permiso'));
+        expect(await intentar(c, `select app.agenda(current_date, current_date)`)).toMatchObject(
+          rechazo('42501', 'agenda_sin_permiso'),
+        );
       });
     }
   });
@@ -181,10 +187,16 @@ describe('sedes permitidas', () => {
     const enB = await fallo(
       comoQuien('recepcionA', async (tx) => crearTurno(tx, await datos(B, '10:00'))),
     );
-    expect(enB).toMatchObject({ codigo: '42501', restriccion: 'sede_no_permitida', campo: 'sedeId' });
+    expect(enB).toMatchObject({
+      codigo: '42501',
+      restriccion: 'sede_no_permitida',
+      campo: 'sedeId',
+    });
     // «Todas»: la sede sale del tramo, que es de B.
     const todas = await fallo(
-      comoQuien('recepcionA', async (tx) => crearTurno(tx, await datos(B, '10:00', { sedeId: null }))),
+      comoQuien('recepcionA', async (tx) =>
+        crearTurno(tx, await datos(B, '10:00', { sedeId: null })),
+      ),
     );
     expect(todas.restriccion).toBe('sede_no_permitida');
     for (const intento of intentos(
@@ -215,7 +227,9 @@ describe('sedes permitidas', () => {
   });
 
   it('«Todas» son las sedes permitidas: agenda y disponibilidad sin sede solo traen las suyas', async () => {
-    const agenda = await comoQuien('recepcionA', (tx) => consultarAgenda(tx, { desde: D, hasta: D }));
+    const agenda = await comoQuien('recepcionA', (tx) =>
+      consultarAgenda(tx, { desde: D, hasta: D }),
+    );
     expect(new Set(agenda.turnos.map((t) => t.sedeId))).toEqual(new Set([A.sedeId]));
     expect(agenda.turnos.map((t) => t.id)).toContain(turnoA);
     expect(new Set(agenda.horarios.map((h) => h.sedeId))).toEqual(new Set([A.sedeId]));
@@ -235,7 +249,11 @@ describe('sedes permitidas', () => {
     await crearHorarioSedeDePrueba(admin, { clinicaId, sedeId });
     const { profesionalId } = await crearProfesionalDePrueba(admin, { clinicaId });
     await crearTramoDePrueba(admin, { clinicaId, profesionalId, sedeId });
-    const usuario = await crearUsuarioDePrueba(admin, { clinicaId, rol: 'recepcion', sedeIds: [sedeId] });
+    const usuario = await crearUsuarioDePrueba(admin, {
+      clinicaId,
+      rol: 'recepcion',
+      sedeIds: [sedeId],
+    });
     const crear = async () =>
       como(api, clinicaId, usuario.usuarioId, async (tx) =>
         crearTurno(tx, {
@@ -252,10 +270,9 @@ describe('sedes permitidas', () => {
       admin,
       { clinica: clinicaId, usuario: A.clinica.duenoId },
       (c) =>
-        c.query(
-          "update app.sede set deleted_at = now(), motivo_baja = 'Se mudó' where id = $1",
-          [sedeId],
-        ),
+        c.query("update app.sede set deleted_at = now(), motivo_baja = 'Se mudó' where id = $1", [
+          sedeId,
+        ]),
       { confirmar: true },
     );
     expect(await como(api, clinicaId, usuario.usuarioId, (tx) => sedesPermitidas(tx))).toEqual([]);
@@ -296,7 +313,9 @@ describe('la sede también en la base', () => {
       profesionalId: A.profesionalId,
       inicio: await enAsuncion(admin, D, '13:00'),
     });
-    const f = await fallo(comoQuien('recepcionA', async (tx) => crearTurno(tx, await datos(A, '13:00'))));
+    const f = await fallo(
+      comoQuien('recepcionA', async (tx) => crearTurno(tx, await datos(A, '13:00'))),
+    );
     expect(f).toMatchObject({
       codigo: '23P01',
       restriccion: 'turno_profesional_superpuesto',
@@ -328,7 +347,9 @@ describe('la sede también en la base', () => {
         .desde,
     ).toBe(D);
     expect(
-      await fallo(comoQuien('dueno', (tx) => consultarAgenda(tx, { desde: D, hasta: sumarDias(D, 7) }))),
+      await fallo(
+        comoQuien('dueno', (tx) => consultarAgenda(tx, { desde: D, hasta: sumarDias(D, 7) })),
+      ),
     ).toMatchObject({ restriccion: 'agenda_rango', campo: 'hasta' });
   });
 });
@@ -351,7 +372,8 @@ describe('aislamiento entre clínicas', () => {
     }
     const propio = await datos(X, '10:00');
     expect(
-      (await fallo(enX((tx) => crearTurno(tx, { ...propio, pacienteId: A.pacienteId })))).restriccion,
+      (await fallo(enX((tx) => crearTurno(tx, { ...propio, pacienteId: A.pacienteId }))))
+        .restriccion,
     ).toBe('paciente_no_encontrado');
     expect(
       (await fallo(enX((tx) => crearTurno(tx, { ...propio, profesionalId: A.profesionalId }))))
@@ -389,8 +411,8 @@ describe('aislamiento entre clínicas', () => {
       profesionalId: X.profesionalId,
       inicio: await enAsuncion(admin, D, '18:00'),
     });
-    expect(
-      (await fallo(comoQuien('dueno', (tx) => obtenerTurno(tx, turnoId)))).restriccion,
-    ).toBe('turno_no_encontrado');
+    expect((await fallo(comoQuien('dueno', (tx) => obtenerTurno(tx, turnoId)))).restriccion).toBe(
+      'turno_no_encontrado',
+    );
   });
 });

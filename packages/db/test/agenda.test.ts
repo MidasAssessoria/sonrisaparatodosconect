@@ -156,7 +156,9 @@ describe('crear turnos', () => {
         sillonId: null,
       });
       // Choca con el primero que encuentra en orden de inicio.
-      expect(f.mensaje).toMatch(/^Ese horario ya está ocupado: Dra\. Acosta atiende de 1[01]:[03]0 a 1[01]:[03]0\.$/);
+      expect(f.mensaje).toMatch(
+        /^Ese horario ya está ocupado: Dra\. Acosta atiende de 1[01]:[03]0 a 1[01]:[03]0\.$/,
+      );
     }
     const f = await fallo(crear('11:15', pacientes[3]!));
     expect(f.mensaje).toBe('Ese horario ya está ocupado: Dra. Acosta atiende de 11:00 a 11:30.');
@@ -286,7 +288,12 @@ describe('crear turnos', () => {
     const { sedeId: sedeB, sillonId: sillonB } = await crearSedeDePrueba(admin, clinicaId, {
       nombre: 'San Lorenzo',
     });
-    await crearHorarioSedeDePrueba(admin, { clinicaId, sedeId: sedeB, desde: '08:00', hasta: '20:00' });
+    await crearHorarioSedeDePrueba(admin, {
+      clinicaId,
+      sedeId: sedeB,
+      desde: '08:00',
+      hasta: '20:00',
+    });
     const { profesionalId: viajero } = await crearProfesionalDePrueba(admin, {
       clinicaId,
       nombre: 'Dra. Duarte',
@@ -438,10 +445,18 @@ describe('crear turnos', () => {
     });
     expect(
       await fallo(enA((tx) => crearTurno(tx, { ...base, pacienteId: dadoDeBaja }))),
-    ).toMatchObject({ codigo: '22023', restriccion: 'turno_paciente_inactivo', campo: 'pacienteId' });
+    ).toMatchObject({
+      codigo: '22023',
+      restriccion: 'turno_paciente_inactivo',
+      campo: 'pacienteId',
+    });
     expect(
       await fallo(enA((tx) => crearTurno(tx, { ...base, pacienteId: randomUUID() }))),
-    ).toMatchObject({ codigo: 'P0002', restriccion: 'paciente_no_encontrado', campo: 'pacienteId' });
+    ).toMatchObject({
+      codigo: 'P0002',
+      restriccion: 'paciente_no_encontrado',
+      campo: 'pacienteId',
+    });
     expect(
       await fallo(enA((tx) => crearTurno(tx, { ...base, profesionalId: randomUUID() }))),
     ).toMatchObject({

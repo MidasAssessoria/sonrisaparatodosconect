@@ -319,7 +319,9 @@ describe('editar', () => {
       A.sillonId,
     );
     const tarde = await enAsuncion(admin, D, '15:00');
-    await como(api, clinicaId, dueno, (tx) => editarTurno(tx, id, { sedeId: sedeB, inicio: tarde }));
+    await como(api, clinicaId, dueno, (tx) =>
+      editarTurno(tx, id, { sedeId: sedeB, inicio: tarde }),
+    );
     expect(await como(api, clinicaId, dueno, (tx) => obtenerTurno(tx, id))).toMatchObject({
       sedeId: sedeB,
       sillon: { id: sillonB },
@@ -339,7 +341,10 @@ describe('editar', () => {
       admin,
       { clinica: B.clinica.clinicaId },
       (c) =>
-        c.query('update app.clinica set zona_horaria = $1 where id = $2', [zona, B.clinica.clinicaId]),
+        c.query('update app.clinica set zona_horaria = $1 where id = $2', [
+          zona,
+          B.clinica.clinicaId,
+        ]),
       { confirmar: true },
     );
     const { rows } = await admin.query<{ piso: Date }>(
@@ -365,7 +370,9 @@ describe('editar', () => {
     expect(await enB((tx) => editarTurno(tx, enCursoId, { duracionMin: 60 }))).toBe(true);
     expect(await enB((tx) => editarTurno(tx, enCursoId, { sillonId: B.sillonId }))).toBe(true);
     const f = await fallo(
-      enB((tx) => editarTurno(tx, enCursoId, { inicio: new Date(enCurso.getTime() - 15 * 60_000) })),
+      enB((tx) =>
+        editarTurno(tx, enCursoId, { inicio: new Date(enCurso.getTime() - 15 * 60_000) }),
+      ),
     );
     expect(f).toMatchObject({ restriccion: 'turno_en_el_pasado', campo: 'inicio' });
     // Terminado: no cambia de duración, sede, profesional ni sillón; la nota sí, y llevarlo a otro
@@ -392,9 +399,9 @@ describe('editar', () => {
         campo,
       });
     }
-    expect(await enB((tx) => editarTurno(tx, terminadoId, { nota: 'No vino, se reprograma' }))).toBe(
-      true,
-    );
+    expect(
+      await enB((tx) => editarTurno(tx, terminadoId, { nota: 'No vino, se reprograma' })),
+    ).toBe(true);
     expect(await enB((tx) => editarTurno(tx, terminadoId, { sillonId: null }))).toBe(false);
     expect(
       await enB((tx) => editarTurno(tx, terminadoId, { inicio: new Date(piso + 60 * 60_000) })),
@@ -455,7 +462,8 @@ describe('sillón al mover', () => {
         ...extra,
       }),
     );
-  const sillonDe = async (id: string) => (await enC((tx) => obtenerTurno(tx, id))).sillon?.id ?? null;
+  const sillonDe = async (id: string) =>
+    (await enC((tx) => obtenerTurno(tx, id))).sillon?.id ?? null;
 
   beforeAll(async () => {
     const A = await crearAgendaDePrueba(admin, { desde: '07:00', hasta: '21:00' });
@@ -478,7 +486,12 @@ describe('sillón al mover', () => {
       { confirmar: true },
     );
     ({ sedeId: sedeB, sillonId: sillonB } = await crearSedeDePrueba(admin, clinicaId));
-    await crearHorarioSedeDePrueba(admin, { clinicaId, sedeId: sedeB, desde: '07:00', hasta: '21:00' });
+    await crearHorarioSedeDePrueba(admin, {
+      clinicaId,
+      sedeId: sedeB,
+      desde: '07:00',
+      hasta: '21:00',
+    });
     // Profesional 1: mañana en A con el Sillón 1, tarde en A con el Sillón 2, noche en B.
     ({ profesionalId: profesional1 } = await crearProfesionalDePrueba(admin, { clinicaId }));
     for (const [sede, desde, hasta, sillon] of [
@@ -733,9 +746,9 @@ describe('agenda, detalle y opciones', () => {
     const agendaSinPacientes = await como(api, A.clinica.clinicaId, soloVer, (tx) =>
       consultarAgenda(tx, { desde: D, hasta: D }),
     );
-    expect(agendaSinPacientes.turnos.every((t) => !t.paciente.conAlerta && t.paciente.telefono === null)).toBe(
-      true,
-    );
+    expect(
+      agendaSinPacientes.turnos.every((t) => !t.paciente.conAlerta && t.paciente.telefono === null),
+    ).toBe(true);
   });
 
   it('las opciones del formulario: sedes permitidas y abiertas con sillones, duración en pasos de 15', async () => {

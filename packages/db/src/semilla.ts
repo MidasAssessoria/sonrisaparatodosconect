@@ -516,7 +516,9 @@ async function sembrarTurnos(cliente: pg.PoolClient): Promise<number> {
     'select id from app.paciente where clinica_id = $1 and activo and id = any ($2::uuid[])',
     [DEMO.clinicaId, PACIENTES.map((p) => p.id)],
   );
-  const pacientes = PACIENTES.map((p) => p.id).filter((id) => activos.rows.some((f) => f.id === id));
+  const pacientes = PACIENTES.map((p) => p.id).filter((id) =>
+    activos.rows.some((f) => f.id === id),
+  );
   if (pacientes.length === 0) return 0;
 
   let creados = 0;

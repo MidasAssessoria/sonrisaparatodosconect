@@ -1889,7 +1889,12 @@ export interface ChoqueDeTurno {
 export function choqueDeTurno(error: unknown): ChoqueDeTurno | null {
   let actual: unknown = error;
   for (let i = 0; i < 5 && typeof actual === 'object' && actual !== null; i++) {
-    const e = actual as { constraint?: unknown; detail?: unknown; message?: unknown; code?: unknown };
+    const e = actual as {
+      constraint?: unknown;
+      detail?: unknown;
+      message?: unknown;
+      code?: unknown;
+    };
     if (
       typeof e.code === 'string' &&
       typeof e.constraint === 'string' &&
@@ -1899,7 +1904,8 @@ export function choqueDeTurno(error: unknown): ChoqueDeTurno | null {
       if (typeof e.detail === 'string') {
         try {
           const leido: unknown = JSON.parse(e.detail);
-          if (typeof leido === 'object' && leido !== null) detalle = leido as Record<string, unknown>;
+          if (typeof leido === 'object' && leido !== null)
+            detalle = leido as Record<string, unknown>;
         } catch {
           detalle = {};
         }
