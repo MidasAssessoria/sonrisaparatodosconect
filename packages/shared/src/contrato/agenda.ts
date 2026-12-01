@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { fechaHoraSchema, horaSchema, idSchema } from './comun.js';
+import { errorApiSchema, fechaHoraSchema, horaSchema, idSchema } from './comun.js';
 import { alertaMedicaSchema } from './pacientes.js';
 
 /*
@@ -159,7 +159,8 @@ export const tramoDelDiaSchema = z.object({
   sedeId: idSchema,
   horaInicio: horaSchema,
   horaFin: horaSchema,
-  sillonId: idSchema.nullable(),
+  /** Sillón fijo del tramo, con su nombre para la cabecera de la columna. */
+  sillon: z.object({ id: idSchema, nombre: z.string() }).nullable(),
 });
 
 export const agendaSchema = z.object({
@@ -197,6 +198,9 @@ export type Agenda = z.infer<typeof agendaSchema>;
  * elegir, sin exigir `personal:ver` ni `configuracion:ver` (recepción no los tiene): sedes
  * permitidas abiertas con sus sillones activos, profesionales activos y tratamientos activos.
  */
+export const consultaOpcionesAgendaSchema = z.object({ sedeId: idSchema.optional() });
+export type ConsultaOpcionesAgenda = z.infer<typeof consultaOpcionesAgendaSchema>;
+
 export const opcionesAgendaSchema = z.object({
   sedes: z.array(
     z.object({
@@ -231,6 +235,8 @@ export const consultaDisponibilidadSchema = z.object({
   duracionMin: z.coerce.number().pipe(duracionTurnoSchema),
   sedeId: idSchema.optional(),
   profesionalId: idSchema.optional(),
+  /** Al mover un turno: no cuenta ese turno como ocupado (ni para su profesional ni su sillón). */
+  excluirTurnoId: idSchema.optional(),
 });
 export type ConsultaDisponibilidad = z.infer<typeof consultaDisponibilidadSchema>;
 
@@ -304,6 +310,21 @@ export const cambiarEstadoTurnoSchema = z.object({
 export type CambiarEstadoTurno = z.infer<typeof cambiarEstadoTurnoSchema>;
 
 /**
- * `POST /api/v1/turnos/:id/cancelar` — `agenda:anular`. Cuerpo `bajaSchema` (motivo). Solo
- * agendada o confirmada. Responde el `TurnoDetalle`.
+ * `POST /api/v1/turnos/:id/cancelar` — `agenda:anular`. Solo agendada o confirmada. Responde el
+ * `TurnoDetalle`.
  */
+export const cancelarTurnoSchema = z.object({
+  motivo: z.string().trim().min(3, 'Contanos por qué se cancela el turno.').max(300),
+});
+export type CancelarTurno = z.infer<typeof cancelarTurnoSchema>;
+
+/**
+ * Cuerpo del 409 por paciente ocupado (`detalles: [{ campo: 'confirmarPacienteOcupado' }]`).
+ * `existente` es el otro turno del paciente que se pisa; llega `null` si quien pide no puede ver
+ * la sede de ese turno (solo el mensaje, sin datos de otra sede).
+ */
+export const errorPacienteOcupadoSchema = errorApiSchema.extend({
+  codigo: z.literal('conflicto'),
+  existente: turnoSchema.nullable(),
+});
+export type ErrorPacienteOcupado = z.infer<typeof errorPacienteOcupadoSchema>;
