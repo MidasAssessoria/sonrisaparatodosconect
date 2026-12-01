@@ -5,8 +5,10 @@ import { alertaMedicaSchema } from './pacientes.js';
 
 /*
  * Agenda y turnos (Sprint 5). Módulo de permisos: `agenda`, siempre POR SEDE: toda ruta comprueba
- * que quien pide puede operar en la sede del turno (o de la consulta); si no, 403
- * `sede_no_permitida`. «Todas» (sin `sedeId`) significa las sedes que el usuario puede ver.
+ * que quien pide puede operar en la sede. Una sede que el pedido nombra (`sedeId` en la consulta o
+ * el cuerpo) y no le corresponde: 403 `sede_no_permitida`. Un turno de una sede que no le
+ * corresponde (`/turnos/:id…`): 404, igual que uno que no existe, para no confirmar que existe.
+ * «Todas» (sin `sedeId`) significa las sedes que el usuario puede ver.
  *
  * Reglas (doc 01, doc 08, docs/plan.md Sprint 5; decisiones por defecto mientras el cliente no
  * responda P7, docs/plan.md §7):
@@ -283,7 +285,7 @@ export type CrearTurno = z.infer<typeof crearTurnoSchema>;
 /**
  * `PATCH /api/v1/turnos/:id` — `agenda:editar`. Mover o corregir un turno agendado o confirmado
  * (409 `conflicto` en otro estado). Mismas validaciones que al crear. `null` borra el dato
- * (sillón, tratamiento, nota).
+ * (sillón, tratamiento, nota). Responde el `Turno`.
  */
 export const editarTurnoSchema = z.object({
   sedeId: idSchema.optional(),
