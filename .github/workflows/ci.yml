@@ -68,7 +68,7 @@ jobs:
         run: |
           docker exec "$CONTENEDOR" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
           docker restart "$CONTENEDOR"
-          until docker exec "$CONTENEDOR" pg_isready -U postgres; do sleep 1; done
+          timeout 90 sh -c 'until docker exec "$0" pg_isready -U postgres; do sleep 1; done' "$CONTENEDOR"
           docker exec "$CONTENEDOR" psql -U postgres -tAc "SHOW max_connections"
 
       - name: Pruebas

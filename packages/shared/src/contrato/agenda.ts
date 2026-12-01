@@ -19,7 +19,8 @@ import { alertaMedicaSchema } from './pacientes.js';
  *     ausentes no ocupan lugar. Lo garantiza la base (restricción de exclusión), también con
  *     pedidos simultáneos: de 50 pedidos al mismo hueco queda exactamente uno. El 409 dice quién
  *     atiende y de qué hora a qué hora («Ese horario ya está ocupado: Dra. Acosta atiende de 10:00
- *     a 10:30»). No hay sobreturnos (P7).
+ *     a 10:30»). Si el turno que choca es de una sede que quien pide no puede ver, el mensaje
+ *     no da horario ni nombres («… ya tiene un turno a esa hora en otra sede»). No hay sobreturnos (P7).
  *   - HORARIO: el turno entero tiene que caber en el horario de la sede ese día Y en un tramo de
  *     disponibilidad del profesional en esa sede ese día, sin tocar un bloqueo del profesional. La
  *     sede tiene que estar `abierta` (una `proxima` o `cerrada` no recibe turnos). Fechas y horas
@@ -31,7 +32,9 @@ import { alertaMedicaSchema } from './pacientes.js';
  *   - Si el PACIENTE ya tiene otro turno que se pisa (con otro profesional), la API responde 409
  *     `conflicto` con `detalles: [{ campo: 'confirmarPacienteOcupado' }]` y el turno existente en
  *     `existente`; para guardar igual se manda `confirmarPacienteOcupado: true`. Es un aviso, no
- *     un bloqueo.
+ *     un bloqueo. Riesgo aceptado (revisión de seguridad del Sprint 5): aun sin ver la otra sede,
+ *     el aviso revela que el paciente tiene un turno a esa hora en otra sede de la misma clínica
+ *     (sin datos del turno); cada aviso de otra sede queda en auditoría.
  *   - «Todas» al crear: si no viene `sedeId`, la sede sale del tramo del profesional que contiene
  *     el horario (doc 08 regla 2); si no atiende en ninguna sede a esa hora, 400.
  *   - ESTADOS: agendada → confirmada → en sala → atendida. Se puede avanzar uno o más pasos. Volver
@@ -187,7 +190,12 @@ export const agendaSchema = z.object({
       especialidad: z.string().nullable(),
       tramos: z.array(tramoDelDiaSchema),
       bloqueos: z.array(
-        z.object({ desde: fechaHoraSchema, hasta: fechaHoraSchema, motivo: z.string() }),
+        z.object({
+          desde: fechaHoraSchema,
+          hasta: fechaHoraSchema,
+          /** Solo con `personal:ver` (puede ser una licencia médica); para los demás, null. */
+          motivo: z.string().nullable(),
+        }),
       ),
     }),
   ),
@@ -239,6 +247,8 @@ export const consultaDisponibilidadSchema = z.object({
   profesionalId: idSchema.optional(),
   /** Al mover un turno: no cuenta ese turno como ocupado (ni para su profesional ni su sillón). */
   excluirTurnoId: idSchema.optional(),
+  /** Sillón elegido a mano: también resta sus turnos (sin él, el sillón fijo de cada tramo). */
+  sillonId: idSchema.optional(),
 });
 export type ConsultaDisponibilidad = z.infer<typeof consultaDisponibilidadSchema>;
 
@@ -284,13 +294,19 @@ export type CrearTurno = z.infer<typeof crearTurnoSchema>;
 
 /**
  * `PATCH /api/v1/turnos/:id` — `agenda:editar`. Mover o corregir un turno agendado o confirmado
- * (409 `conflicto` en otro estado). Mismas validaciones que al crear. `null` borra el dato
- * (sillón, tratamiento, nota). Responde el `Turno`.
+ * (409 `conflicto` en otro estado). Mismas validaciones que al crear, incluido el paciente activo.
+ * Un turno que ya terminó no cambia de sede, profesional ni duración. `null` borra tratamiento y
+ * nota; para el sillón, ver abajo. Responde el `Turno`.
  */
 export const editarTurnoSchema = z.object({
   sedeId: idSchema.optional(),
   profesionalId: idSchema.optional(),
   tratamientoId: idSchema.nullable().optional(),
+  /**
+   * Como al crear: `null` = el sillón fijo del tramo nuevo (o ninguno si el tramo no tiene). Sin
+   * la clave: si cambia profesional, horario o sede y el sillón era el fijo del tramo viejo, pasa
+   * al fijo del tramo nuevo; si fue elegido a mano, se conserva.
+   */
   sillonId: idSchema.nullable().optional(),
   inicio: inicioTurnoSchema.optional(),
   duracionMin: duracionTurnoSchema.optional(),
