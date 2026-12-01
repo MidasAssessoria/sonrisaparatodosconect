@@ -35,18 +35,27 @@
  * `POST /turnos` y `PATCH /turnos/:id` responden el `Turno` (sin registro de estados ni alertas):
  * no hay nada clínico y no se audita `ver`.
  *
+ * PACIENTE OCUPADO: el alta y la edición corren en un SAVEPOINT (`escribir`). Si la base avisa que
+ * el paciente ya tiene otro turno a esa hora, se deshace solo el intento y el 409 se arma en la
+ * misma transacción: `existente` = ese turno si quien pide ve su sede; si no, null y queda `ver`
+ * sobre ese turno con `{ aviso: 'paciente_ocupado' }` en la auditoría (riesgo aceptado en el
+ * contrato). La transacción se CONFIRMA (para que la auditoría quede) y recién después se responde
+ * el 409. Los demás errores revierten todo, como siempre.
+ *
  * Registro: nada. Ni nombres, ni teléfonos, ni alertas, ni mensajes de la base.
  */
 import { Injectable } from '@nestjs/common';
 import {
   cambiarEstadoTurno,
   cancelarTurno,
+  choqueDeTurno,
   consultarAgenda,
   consultarDisponibilidad,
   crearTurno,
   editarTurno,
   obtenerTurno,
   opcionesAgenda,
+  registrarAvisoPacienteOcupado,
   registrarEvento,
   type TransaccionConecta,
 } from '@conecta/db';
@@ -71,7 +80,14 @@ import {
 import { ServicioBd } from '../base/servicio-bd.js';
 import { tienePermiso, type ContextoPedido } from '../contexto/contexto-pedido.js';
 import { ErrorApi, errores } from '../errores/error-api.js';
-import { errorDeAgenda } from '../errores/restricciones/agenda.js';
+import {
+  errorDeAgenda,
+  pacienteOcupado,
+  type ErrorPacienteOcupado,
+} from '../errores/restricciones/agenda.js';
+
+/** Resultado de un alta o edición: el turno, o el aviso de paciente ocupado (ver `escribir`). */
+type Escritura = { turno: Turno } | { aviso: ErrorPacienteOcupado };
 
 /** Traduce un error de la base de estas rutas; si no es uno de los suyos, sigue igual. */
 function traducido(error: unknown, enTurno = false): unknown {
@@ -131,6 +147,7 @@ export class AgendaService {
           sedeId: consulta.sedeId ?? null,
           profesionalId: consulta.profesionalId ?? null,
           excluirTurnoId: consulta.excluirTurnoId ?? null,
+          sillonId: consulta.sillonId ?? null,
         }),
       );
       return disponibilidadSchema.parse(disponibilidad);
@@ -141,25 +158,31 @@ export class AgendaService {
 
   async crear(ctx: ContextoPedido, datos: CrearTurno): Promise<Turno> {
     exigirSedeNombrada(ctx, datos.sedeId);
+    let resultado: Escritura;
     try {
-      return await this.bd.enContexto(ctx, async (tx) => {
-        const id = await crearTurno(tx, {
-          sedeId: datos.sedeId,
-          pacienteId: datos.pacienteId,
-          profesionalId: datos.profesionalId,
-          tratamientoId: datos.tratamientoId,
-          sillonId: datos.sillonId,
-          inicio: datos.inicio,
-          duracionMin: datos.duracionMin,
-          nota: datos.nota,
-          confirmarPacienteOcupado: datos.confirmarPacienteOcupado,
-          origen: 'recepcion',
-        });
-        return turnoSchema.parse(await obtenerTurno(tx, id));
-      });
+      resultado = await this.bd.enContexto(ctx, (tx) =>
+        this.escribir(tx, async (sp) => {
+          const id = await crearTurno(sp, {
+            sedeId: datos.sedeId,
+            pacienteId: datos.pacienteId,
+            profesionalId: datos.profesionalId,
+            tratamientoId: datos.tratamientoId,
+            sillonId: datos.sillonId,
+            inicio: datos.inicio,
+            duracionMin: datos.duracionMin,
+            nota: datos.nota,
+            confirmarPacienteOcupado: datos.confirmarPacienteOcupado,
+            origen: 'recepcion',
+          });
+          return turnoSchema.parse(await obtenerTurno(sp, id));
+        }),
+      );
     } catch (error) {
       throw traducido(error);
     }
+    // El aviso se responde DESPUÉS del COMMIT: así queda su auditoría (sede no visible).
+    if ('aviso' in resultado) throw resultado.aviso;
+    return resultado.turno;
   }
 
   async obtener(ctx: ContextoPedido, id: string): Promise<TurnoDetalle> {
@@ -173,14 +196,19 @@ export class AgendaService {
   async editar(ctx: ContextoPedido, id: string, cambios: EditarTurno): Promise<Turno> {
     exigirSedeNombrada(ctx, cambios.sedeId);
     const { confirmarPacienteOcupado, ...resto } = cambios;
+    let resultado: Escritura;
     try {
-      return await this.bd.enContexto(ctx, async (tx) => {
-        await editarTurno(tx, id, { ...resto, confirmarPacienteOcupado });
-        return turnoSchema.parse(await obtenerTurno(tx, id));
-      });
+      resultado = await this.bd.enContexto(ctx, (tx) =>
+        this.escribir(tx, async (sp) => {
+          await editarTurno(sp, id, { ...resto, confirmarPacienteOcupado });
+          return turnoSchema.parse(await obtenerTurno(sp, id));
+        }),
+      );
     } catch (error) {
       throw traducido(error, true);
     }
+    if ('aviso' in resultado) throw resultado.aviso;
+    return resultado.turno;
   }
 
   async cambiarEstado(
@@ -206,6 +234,34 @@ export class AgendaService {
       });
     } catch (error) {
       throw traducido(error, true);
+    }
+  }
+
+  /**
+   * Alta o edición dentro de un SAVEPOINT. Si la base avisa que el paciente ya tiene otro turno a
+   * esa hora (`turno_paciente_ocupado`), el SAVEPOINT se deshace (no queda nada del intento) y, en
+   * la misma transacción, se arma el 409: con el otro turno en `existente` si quien pide ve su sede;
+   * si no, `existente` null y el aviso queda en auditoría (`registrarAvisoPacienteOcupado`, riesgo
+   * aceptado en el contrato). El aviso se DEVUELVE en vez de lanzarse para que la transacción se
+   * confirme (con su auditoría); quien llama responde el 409 después del COMMIT. Cualquier otro
+   * error sigue y revierte todo.
+   */
+  private async escribir(
+    tx: TransaccionConecta,
+    fn: (sp: TransaccionConecta) => Promise<Turno>,
+  ): Promise<Escritura> {
+    try {
+      return { turno: await tx.transaction(fn) };
+    } catch (error) {
+      const choque = choqueDeTurno(error);
+      if (choque?.restriccion !== 'turno_paciente_ocupado' || !choque.turnoId) throw error;
+      let existente: Turno | null = null;
+      if (choque.sedePermitida) {
+        existente = turnoSchema.parse(await obtenerTurno(tx, choque.turnoId));
+      } else {
+        await registrarAvisoPacienteOcupado(tx, choque.turnoId);
+      }
+      return { aviso: pacienteOcupado(choque, existente) };
     }
   }
 

@@ -26,6 +26,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import {
+  comoSistema,
   crearClinica,
   crearPrueba,
   esperarError,
@@ -508,13 +509,13 @@ describe('agenda y turnos', () => {
       expect(vistos).toHaveLength(1);
       expect(vistos[0]).toMatchObject({ modulo: 'agenda', sede_id: e.s1.sedeId });
 
-      // Sin pacientes:ver: sin alertas, y no queda `ver` (no trae nada clínico).
+      // Sin pacientes:ver: sin alertas, sin teléfono ni conAlerta, y no queda `ver`.
       const sinAlertas = segun(
         turnoDetalleSchema,
         (await pedir('get', `/turnos/${turno.id}`, e.tokens.soloAgenda).expect(200)).body,
       );
       expect(sinAlertas.alertas).toEqual([]);
-      expect(sinAlertas.paciente.conAlerta).toBe(true);
+      expect(sinAlertas.paciente).toMatchObject({ telefono: null, conAlerta: false });
       expect(
         (await auditoriaDe(prueba, clinicaId, 'turno', turno.id)).filter((f) => f.accion === 'ver'),
       ).toHaveLength(1);
@@ -659,15 +660,29 @@ describe('agenda y turnos', () => {
       expect(cuerpo409.detalles).toEqual([{ campo: 'confirmarPacienteOcupado', mensaje: TEXTO }]);
       expect(cuerpo409.existente).toEqual(primero);
       expect(cuerpo409.mensaje).toBe(
-        'El paciente ya tiene otro turno a esa hora: con Dra. Acosta de 16:00 a 16:30. Si querés agendarlo igual, confirmalo.',
+        'El paciente ya tiene otro turno a esa hora. Si querés agendarlo igual, confirmalo.',
       );
+      // Con la sede visible no hay aviso en la auditoría (el otro turno se muestra entero).
+      expect(
+        (await auditoriaDe(prueba, clinicaId, 'turno', primero.id)).filter(
+          (f) => f.accion === 'ver',
+        ),
+      ).toEqual([]);
+      // PATCH: el mismo aviso al mover otro turno del paciente encima del primero.
+      const otro = await crear({ ...cuerpo, inicio: await en(12, '18:00') });
+      const rPatch = await esperarError(
+        pedir('patch', `/turnos/${otro.id}`, e.tokens.recepcion, { inicio: cuerpo.inicio }),
+        409,
+        'conflicto',
+      );
+      expect(segun(errorPacienteOcupadoSchema, rPatch.body).existente).toEqual(primero);
       const segundo = await crear({ ...cuerpo, confirmarPacienteOcupado: true });
       expect(segundo.paciente.id).toBe(pacienteId);
     });
 
-    it('paciente ocupado en una sede que quien pide no ve: `existente` null y sin nombres', async () => {
+    it('paciente ocupado en una sede que quien pide no ve: `existente` null, sin nombres y con el aviso auditado', async () => {
       const pacienteId = await paciente(prueba, clinicaId);
-      await directo({
+      const enS2 = await directo({
         sedeId: e.s2.sedeId,
         profesionalId: e.rojas.id,
         pacienteId,
@@ -687,7 +702,48 @@ describe('agenda y turnos', () => {
       const cuerpo409 = segun(errorPacienteOcupadoSchema, r.body);
       expect(cuerpo409.existente).toBeNull();
       expect(cuerpo409.detalles?.[0]?.campo).toBe('confirmarPacienteOcupado');
-      expect(cuerpo409.mensaje).not.toMatch(/Rojas|17:00|Sede 2/);
+      expect(cuerpo409.mensaje).toBe(
+        'El paciente ya tiene otro turno a esa hora en otra sede. Si querés agendarlo igual, confirmalo.',
+      );
+      // El aviso quedó en la auditoría (confirmado: se lee desde otra conexión) y el intento no.
+      const avisos = await comoSistema<{ despues: unknown; usuario_id: string | null }>(
+        prueba.admin,
+        clinicaId,
+        `select despues, usuario_id from app.audit_log
+         where clinica_id = $1 and entidad = 'turno' and entidad_id = $2 and accion = 'ver'`,
+        [clinicaId, enS2],
+      );
+      expect(avisos.rows).toHaveLength(1);
+      expect(JSON.stringify(avisos.rows[0]?.despues)).toContain('paciente_ocupado');
+      const turnosDelPaciente = await comoSistema<{ n: string }>(
+        prueba.admin,
+        clinicaId,
+        'select count(*) as n from app.turno where clinica_id = $1 and paciente_id = $2',
+        [clinicaId, pacienteId],
+      );
+      expect(Number(turnosDelPaciente.rows[0]?.n)).toBe(1);
+    });
+
+    it('superposición con un turno de una sede que quien pide no ve: sin horario ni nombres', async () => {
+      // Turno directo (sin reglas) de la Dra. Acosta en S2, que la recepción de S1 no ve.
+      await directo({
+        sedeId: e.s2.sedeId,
+        profesionalId: e.acosta.id,
+        inicio: await en(12, '19:00'),
+      });
+      const r = await esperarError(
+        pedir('post', '/turnos', e.tokens.recepcion, {
+          sedeId: e.s1.sedeId,
+          pacienteId: await paciente(prueba, clinicaId),
+          profesionalId: e.acosta.id,
+          inicio: await en(12, '19:00'),
+          duracionMin: 30,
+        }),
+        409,
+        'conflicto',
+      );
+      expect(errorDe(r).mensaje).toBe('Ese profesional ya tiene un turno a esa hora en otra sede.');
+      expect(r.body).not.toHaveProperty('existente');
     });
   });
 
@@ -762,6 +818,38 @@ describe('agenda y turnos', () => {
       await esperarCampo(intento({ sedeId: null, inicio: await en(13, '07:00') }), 'sedeId');
     });
 
+    it('cruza de un tramo a otro con otro sillón fijo: 400 en inicio con la hora del cambio', async () => {
+      const { rows } = await comoSistema<{ id: string }>(
+        prueba.admin,
+        clinicaId,
+        `insert into app.sillon (clinica_id, sede_id, nombre) values ($1, $2, 'Sillón 2') returning id`,
+        [clinicaId, e.s1.sedeId],
+      );
+      const sillon2 = rows[0]?.id ?? '';
+      const { profesionalId } = await crearProfesionalDePrueba(prueba.admin, {
+        clinicaId,
+        nombre: 'Dra. Tramos',
+      });
+      for (const [desde, hasta, sillonId] of [
+        ['08:00', '12:00', e.s1.sillonId],
+        ['12:00', '16:00', sillon2],
+      ] as const) {
+        await crearTramoDePrueba(prueba.admin, {
+          clinicaId,
+          profesionalId,
+          sedeId: e.s1.sedeId,
+          desde,
+          hasta,
+          sillonId,
+        });
+      }
+      const cruza = await esperarCampo(
+        intento({ profesionalId, inicio: await en(13, '11:45') }),
+        'inicio',
+      );
+      expect(cruza.mensaje).toMatch(/cambio de tramo de las 12:00/);
+    });
+
     it('el contrato valida antes: paso de 15, duración, ids', async () => {
       await esperarCampo(intento({ inicio: await en(13, '10:10') }), 'inicio');
       await esperarCampo(intento({ duracionMin: 495 }), 'duracionMin');
@@ -831,6 +919,27 @@ describe('agenda y turnos', () => {
         409,
         'conflicto',
       );
+    });
+
+    it('un turno que ya terminó no cambia de profesional (409 en su campo); sí de horario', async () => {
+      const pasado = await directo({ inicio: await en(-2, '11:00') });
+      const r = await esperarError(
+        pedir('patch', `/turnos/${pasado}`, e.tokens.recepcion, { profesionalId: e.benitez.id }),
+        409,
+        'conflicto',
+      );
+      expect(errorDe(r).mensaje).toMatch(/^Ese turno ya terminó/);
+      expect(errorDe(r).detalles).toEqual([{ campo: 'profesionalId', mensaje: TEXTO }]);
+      const nuevoInicio = await en(14, '15:00');
+      const movido = segun(
+        turnoSchema,
+        (
+          await pedir('patch', `/turnos/${pasado}`, e.tokens.recepcion, {
+            inicio: nuevoInicio,
+          }).expect(200)
+        ).body,
+      );
+      expect(mismoInstante(movido.inicio, nuevoInicio)).toBe(true);
     });
 
     it('ausente antes de la hora de inicio: 409; pasada la hora, sí; después es final', async () => {
@@ -1001,6 +1110,42 @@ describe('agenda y turnos', () => {
       );
     });
 
+    it('disponibilidad con sillonId: también resta los turnos de ese sillón', async () => {
+      const fecha = await fechaLocal(prueba, 15);
+      const deOtro = await crear({
+        sedeId: e.s1.sedeId,
+        pacienteId: await paciente(prueba, clinicaId),
+        profesionalId: e.benitez.id,
+        sillonId: e.s1.sillonId,
+        inicio: await en(15, '17:00'),
+      });
+      const huecos = async (extra: string) =>
+        segun(
+          disponibilidadSchema,
+          (
+            await pedir(
+              'get',
+              `/disponibilidad?fecha=${fecha}&duracionMin=30&sedeId=${e.s1.sedeId}&profesionalId=${e.acosta.id}${extra}`,
+              e.tokens.recepcion,
+            ).expect(200)
+          ).body,
+        ).huecos.map((h) => Date.parse(h.inicio));
+      expect(await huecos('')).toContain(Date.parse(deOtro.inicio));
+      const conSillon = await huecos(`&sillonId=${e.s1.sillonId}`);
+      expect(conSillon).not.toContain(Date.parse(deOtro.inicio));
+      expect(conSillon).toContain(Date.parse(deOtro.fin));
+      // Sillón de otra sede: 400.
+      await esperarError(
+        pedir(
+          'get',
+          `/disponibilidad?fecha=${fecha}&duracionMin=30&sedeId=${e.s1.sedeId}&sillonId=${e.s2.sillonId}`,
+          e.tokens.recepcion,
+        ),
+        400,
+        'datos_invalidos',
+      );
+    });
+
     it('agenda de una semana: turnos, profesionales con sus tramos y horarios por día', async () => {
       const desde = await fechaLocal(prueba, 20);
       const hasta = await fechaLocal(prueba, 26);
@@ -1043,6 +1188,34 @@ describe('agenda y turnos', () => {
       expect(acosta?.tramos).toHaveLength(7);
       expect(acosta?.tramos[0]).toMatchObject({ fecha: desde, sedeId: e.s1.sedeId, sillon: null });
       expect(semana.profesionales.some((p) => p.id === e.rojas.id)).toBe(false);
+
+      // Motivo del bloqueo solo con personal:ver; teléfono y conAlerta solo con pacientes:ver.
+      await crearBloqueoDePrueba(prueba.admin, {
+        clinicaId,
+        profesionalId: e.acosta.id,
+        desde: await en(22, '10:00'),
+        hasta: await en(22, '12:00'),
+        motivo: 'Licencia',
+      });
+      const semanaDe = async (token: string) =>
+        segun(
+          agendaSchema,
+          (
+            await pedir(
+              'get',
+              `/agenda?desde=${desde}&hasta=${hasta}&sedeId=${e.s1.sedeId}`,
+              token,
+            ).expect(200)
+          ).body,
+        );
+      const bloqueosDe = (a: z.infer<typeof agendaSchema>) =>
+        a.profesionales.find((p) => p.id === e.acosta.id)?.bloqueos.map((x) => x.motivo);
+      const deRecepcion = await semanaDe(e.tokens.recepcion);
+      expect(bloqueosDe(deRecepcion)).toEqual([null]);
+      expect(deRecepcion.turnos[0]?.paciente.telefono).toEqual(TEXTO);
+      expect(bloqueosDe(await semanaDe(e.tokens.dueno))).toEqual(['Licencia']);
+      const sinPacientes = await semanaDe(e.tokens.soloAgenda);
+      expect(sinPacientes.turnos[0]?.paciente).toMatchObject({ telefono: null, conAlerta: false });
 
       // «Todas»: la recepción de S1 ve solo S1; quien ve S1 y S2, las dos.
       const todasS1 = segun(
@@ -1094,7 +1267,11 @@ describe('agenda y turnos', () => {
           id: e.s1.sedeId,
           nombre: 'Sede 1',
           color: null,
-          sillones: [{ id: e.s1.sillonId, nombre: 'Sillón 1' }],
+          // «Sillón 2» lo agrega la prueba de tramos contiguos.
+          sillones: [
+            { id: e.s1.sillonId, nombre: 'Sillón 1' },
+            { id: TEXTO, nombre: 'Sillón 2' },
+          ],
         },
       ]);
       expect(recepcion.profesionales.map((p) => p.nombre)).toEqual(

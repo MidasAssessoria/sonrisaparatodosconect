@@ -14,8 +14,10 @@ import { ErrorApi, errores } from '../error-api.js';
 
 /**
  * Errores de la agenda (Sprint 5, migraciones 0031–0032). La base pone el nombre de la regla en
- * `constraint` y el campo del contrato en `column` (`campoDeError`); los choques traen además el
- * turno que choca en `detail` (`choqueDeTurno`). Nunca se lee el mensaje para decidir.
+ * `constraint` y el campo del contrato en `column` (`campoDeError`); los choques traen además los
+ * ids del turno que choca en `detail` (`choqueDeTurno`). Nunca se lee el mensaje para decidir.
+ * El `existente` del 409 de paciente ocupado no sale del error: lo lee el servicio en la misma
+ * transacción (ver agenda.service.ts); acá, sin transacción, va siempre `null`.
  *
  * Mensajes: las funciones de agenda de la base escriben sus propios mensajes en español y voseo,
  * con el dato que hace falta para corregir («Ese horario ya pasó: elegí una hora desde las 10:15.»,
@@ -110,6 +112,7 @@ const REGLAS: Record<RestriccionAgenda, Regla> = {
   turno_fuera_de_horario_sede: { codigo: '22023', campo: 'inicio' },
   turno_fuera_de_tramo: { codigo: '22023', campo: 'inicio' },
   turno_en_bloqueo: { codigo: '22023', campo: 'inicio' },
+  turno_cruza_tramo: { codigo: '22023', campo: 'inicio' },
   turno_fuera_de_horario: { codigo: '22023', campo: 'inicio' },
   turno_sin_tramo: { codigo: '22023', campo: 'sedeId' },
   turno_sede_no_abierta: { codigo: '22023', campo: 'sedeId' },
@@ -168,6 +171,7 @@ const REGLAS: Record<RestriccionAgenda, Regla> = {
     mensaje: 'Pedí la agenda de un rango de días válido.',
   },
   turno_no_editable: { codigo: '55000' },
+  turno_terminado: { codigo: '55000' },
   turno_estado_final: { codigo: '55000' },
   turno_transicion_invalida: { codigo: '55000' },
   turno_ausente_antes_de_hora: { codigo: '55000' },
@@ -190,18 +194,29 @@ function mensajeDe(error: unknown): string | null {
 }
 
 /**
- * El mensaje de la base solo si el error trae el turno que choca en `detail` (lo arma
- * `app.lanzar_superposicion`). Sin eso podría ser la violación de la restricción de exclusión tal
- * cual (un camino que no pasó por las funciones), con el texto de Postgres: no sale.
+ * El mensaje de la base solo si el error trae los ids del turno que choca en `detail` (lo arma
+ * `app.lanzar_superposicion`, y ya contempla la sede que quien pide no ve: sin horario ni nombres).
+ * Sin eso podría ser la violación de la restricción de exclusión tal cual (un camino que no pasó por
+ * las funciones), con el texto de Postgres: no sale.
  */
 function choque409(choque: ChoqueDeTurno, campo: string): ErrorApi {
   const mensaje =
-    choque.turnoId && choque.mensaje
-      ? choque.mensaje
-      : choque.turno
-        ? `Ese horario ya está ocupado: ${choque.turno.profesional.nombre} atiende de ${choque.turno.horaInicio} a ${choque.turno.horaFin}.`
-        : 'Ese horario ya está ocupado: elegí otro.';
+    choque.turnoId && choque.mensaje ? choque.mensaje : 'Ese horario ya está ocupado: elegí otro.';
   return new ErrorApi(409, 'conflicto', mensaje, [{ campo, mensaje: 'Ese horario está ocupado.' }]);
+}
+
+/**
+ * El 409 de paciente ocupado con su `existente` (el otro turno si quien pide ve su sede; si no,
+ * null). El mensaje es el de la base (sin datos del otro turno) si el error es nuestro.
+ */
+export function pacienteOcupado(
+  choque: ChoqueDeTurno,
+  existente: Turno | null,
+): ErrorPacienteOcupado {
+  return new ErrorPacienteOcupado(
+    choque.turnoId && choque.mensaje ? choque.mensaje : MENSAJE_PACIENTE_OCUPADO,
+    choque.sedePermitida ? existente : null,
+  );
 }
 
 export interface OpcionesAgenda {
@@ -252,11 +267,8 @@ export function errorDeAgenda(error: unknown, opciones: OpcionesAgenda = {}): Er
     case 'turno_paciente_ocupado': {
       const choque = choqueDeTurno(error);
       if (!choque) return null;
-      const existente = choque.sedePermitida ? choque.existente : null;
-      return new ErrorPacienteOcupado(
-        choque.turnoId && choque.mensaje ? choque.mensaje : MENSAJE_PACIENTE_OCUPADO,
-        existente,
-      );
+      // Sin transacción no se puede leer el otro turno: la red responde sin `existente`.
+      return pacienteOcupado(choque, null);
     }
     default:
       break;
@@ -264,7 +276,12 @@ export function errorDeAgenda(error: unknown, opciones: OpcionesAgenda = {}): Er
 
   const mensaje = regla.mensaje ?? mensajeDe(error);
   if (!mensaje) return null;
-  if (regla.codigo === '55000') return errores.conflicto(mensaje);
+  if (regla.codigo === '55000') {
+    // turno_terminado dice qué dato no se puede cambiar (column = la clave del cambio).
+    return restriccion === 'turno_terminado' && c.campo
+      ? new ErrorApi(409, 'conflicto', mensaje, [{ campo: c.campo, mensaje }])
+      : errores.conflicto(mensaje);
+  }
   const campo = c.campo ?? regla.campo;
   return campo
     ? errores.datosInvalidos(mensaje, [{ campo, mensaje: regla.detalle ?? mensaje }])
