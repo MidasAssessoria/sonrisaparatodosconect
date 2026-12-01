@@ -25,6 +25,22 @@ export {
   type TransaccionConecta,
 } from './contexto.js';
 export {
+  cambiarEstadoTurno,
+  cancelarTurno,
+  choqueDeTurno,
+  consultarAgenda,
+  consultarDisponibilidad,
+  crearTurno,
+  editarTurno,
+  obtenerTurno,
+  opcionesAgenda,
+  RESTRICCIONES_CHOQUE,
+  sedesPermitidas,
+  type CambiosTurno,
+  type ChoqueDeTurno,
+  type DatosTurno,
+  type RestriccionChoque,
+  type TurnoQueChoca,
   aceptarInvitacion,
   activarMfa,
   alertasMedicas,
@@ -99,4 +115,10 @@ export {
   type OpcionesMigrar,
   type ResultadoMigrar,
 } from './migrar.js';
-export { DEMO, sembrarDemo, type OpcionesSemilla, type ResultadoSemilla } from './semilla.js';
+export {
+  DEMO,
+  sembrarDemo,
+  TURNOS_DEMO,
+  type OpcionesSemilla,
+  type ResultadoSemilla,
+} from './semilla.js';

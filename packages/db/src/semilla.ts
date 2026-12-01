@@ -11,6 +11,13 @@
  * `conecta-privado`, ruta `<clinica>/<id>`): el contenido (el PNG de `DEMO.firmaPngBase64`) no se
  * escribe en ningún almacenamiento, así que la URL de la firma de la demostración no descarga nada
  * hasta que alguien copie ese PNG a la ruta del almacén local.
+ * Desde el Sprint 5, turnos de la semana actual y de la siguiente (lunes a sábado, en la zona de la
+ * clínica) en las dos sedes: cuatro por tramo de cada profesional, en el sillón 1 de la sede, con
+ * estados según la hora de la corrida (los que ya pasaron, atendidos, algún ausente y algún
+ * cancelado; el que está en curso, en sala; los que vienen, agendados o confirmados). Se insertan
+ * directo (como alta del sistema) y recorren los estados como en la realidad, así el registro de
+ * estados de cada uno queda completo. Ids fijos por fecha: correr la semilla de nuevo en la misma
+ * semana no agrega nada, y la semana siguiente agrega solo lo que falta.
  *
  * Es idempotente y completa: si la clínica no existe, la crea entera; si existe (también una creada
  * por una versión anterior de esta semilla, sin profesionales ni catálogo), agrega solo lo que falta,
@@ -76,6 +83,8 @@ export interface ResultadoSemilla {
     relaciones: number;
     /** Anamnesis firmadas creadas en esta corrida (Ana y Mateo). */
     anamnesis: number;
+    /** Turnos de la semana actual y la siguiente creados en esta corrida (Sprint 5). */
+    turnos: number;
   };
 }
 
@@ -351,6 +360,7 @@ async function completar(
     pacientes: 0,
     relaciones: 0,
     anamnesis: 0,
+    turnos: 0,
   };
 
   // Membresía de la dueña: la del usuario dado; si no, la del primer dueño activo.
@@ -451,7 +461,130 @@ async function completar(
   for (const anamnesis of ANAMNESIS) {
     agregados.anamnesis += await sembrarAnamnesis(cliente, anamnesis);
   }
+  agregados.turnos += await sembrarTurnos(cliente);
   return agregados;
+}
+
+/** Cuatro turnos por tramo: [minutos desde el comienzo del tramo, duración, tratamiento demo]. */
+const TURNOS_POR_TRAMO: [number, number, number][] = [
+  [0, 30, 1], // Consulta y diagnóstico
+  [60, 45, 3], // Resina compuesta · 1 cara
+  [120, 30, 2], // Limpieza dental
+  [180, 60, 5], // Endodoncia unirradicular
+];
+
+/** Turnos que agrega la semilla en una base nueva: 15 tramos por semana × 4 × 2 semanas. */
+export const TURNOS_DEMO = 120;
+
+/**
+ * Turnos de la semana actual y la siguiente (lunes a sábado) en los tramos de los profesionales de
+ * la demostración. Devuelve cuántos creó.
+ */
+async function sembrarTurnos(cliente: pg.PoolClient): Promise<number> {
+  const fechas = await cliente.query<{ fecha: string; dia: number; indice: number }>(
+    `select to_char(d, 'YYYY-MM-DD') as fecha, extract(dow from d)::int as dia,
+            (row_number() over (order by d))::int - 1 as indice
+     from generate_series(
+       (app.hoy_clinica() - (extract(isodow from app.hoy_clinica())::int - 1))::timestamp,
+       (app.hoy_clinica() - (extract(isodow from app.hoy_clinica())::int - 1) + 12)::timestamp,
+       interval '1 day') d
+     where extract(isodow from d) <= 6`,
+  );
+  const profesionales = PROFESIONALES.map((p) => p.id);
+  const tramos = await cliente.query<{
+    profesional_id: string;
+    sede_id: string;
+    dia_semana: number;
+    hora_inicio: string;
+  }>(
+    `select d.profesional_id, d.sede_id, d.dia_semana, d.hora_inicio::text as hora_inicio
+     from app.profesional_disponibilidad d
+     join app.profesional p on p.clinica_id = d.clinica_id and p.id = d.profesional_id and p.activo
+     join app.sede s on s.clinica_id = d.clinica_id and s.id = d.sede_id and s.deleted_at is null
+     where d.clinica_id = $1 and d.activo and d.profesional_id = any ($2::uuid[])
+       and d.hora_fin - d.hora_inicio >= interval '4 hours'
+     order by d.dia_semana, d.hora_inicio, d.profesional_id`,
+    [DEMO.clinicaId, profesionales],
+  );
+  const sillones = await cliente.query<{ sede_id: string; id: string }>(
+    `select distinct on (sede_id) sede_id, id from app.sillon
+     where clinica_id = $1 and activo order by sede_id, nombre, id`,
+    [DEMO.clinicaId],
+  );
+  const sillonDe = new Map(sillones.rows.map((f) => [f.sede_id, f.id]));
+  const activos = await cliente.query<{ id: string }>(
+    'select id from app.paciente where clinica_id = $1 and activo and id = any ($2::uuid[])',
+    [DEMO.clinicaId, PACIENTES.map((p) => p.id)],
+  );
+  const pacientes = PACIENTES.map((p) => p.id).filter((id) => activos.rows.some((f) => f.id === id));
+  if (pacientes.length === 0) return 0;
+
+  let creados = 0;
+  for (const { fecha, dia, indice } of fechas.rows) {
+    for (const tramo of tramos.rows.filter((t) => t.dia_semana === dia)) {
+      const numeroProfesional = profesionales.indexOf(tramo.profesional_id);
+      for (const [j, [desplazamiento, minutos, tratamiento]] of TURNOS_POR_TRAMO.entries()) {
+        const id = `00000000-0000-4000-8000-7${fecha.replaceAll('-', '')}${numeroProfesional}${String(j).padStart(2, '0')}`;
+        const paciente = pacientes[(numeroProfesional * 2 + j) % pacientes.length]!;
+        const alta = await cliente.query<{ pasado: boolean; en_curso: boolean }>(
+          `insert into app.turno (id, clinica_id, sede_id, paciente_id, profesional_id, sillon_id,
+                                  tratamiento_id, inicio, duracion_min)
+           select $1, $2, $3, $4, $5, $6,
+                  (select t.id from app.tratamiento t where t.id = $7 and t.activo),
+                  (($8::date + $9::time) at time zone c.zona_horaria) + make_interval(mins => $10),
+                  $11
+           from app.clinica c where c.id = $2
+           on conflict do nothing
+           returning upper(rango) <= now() as pasado, inicio <= now() and now() < upper(rango) as en_curso`,
+          [
+            id,
+            DEMO.clinicaId,
+            tramo.sede_id,
+            paciente,
+            tramo.profesional_id,
+            sillonDe.get(tramo.sede_id) ?? null,
+            idDemo('0e00', tratamiento),
+            fecha,
+            tramo.hora_inicio,
+            desplazamiento,
+            minutos,
+          ],
+        );
+        const fila = alta.rows[0];
+        if (!fila) continue;
+        creados += 1;
+        const giro = (indice + numeroProfesional + j) % 9;
+        const camino: string[] = fila.pasado
+          ? giro === 3
+            ? ['ausente']
+            : giro === 5
+              ? ['cancelada']
+              : ['confirmada', 'en sala', 'atendida']
+          : fila.en_curso
+            ? ['confirmada', 'en sala']
+            : giro === 4
+              ? ['cancelada']
+              : j % 2 === 0
+                ? ['confirmada']
+                : [];
+        for (const estado of camino) {
+          if (estado === 'cancelada') {
+            const motivo = 'El paciente avisó que no puede venir';
+            await cliente.query("select set_config('app.motivo_estado', $1, true)", [motivo]);
+            await cliente.query(
+              `update app.turno set estado = 'cancelada', cancelado_en = now(), motivo_cancelacion = $2
+               where id = $1`,
+              [id, motivo],
+            );
+            await cliente.query("select set_config('app.motivo_estado', '', true)");
+          } else {
+            await cliente.query('update app.turno set estado = $2 where id = $1', [id, estado]);
+          }
+        }
+      }
+    }
+  }
+  return creados;
 }
 
 interface AnamnesisDemo {

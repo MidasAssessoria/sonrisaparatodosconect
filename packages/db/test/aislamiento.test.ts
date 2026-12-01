@@ -91,8 +91,10 @@ describe.each(CASOS)('aislamiento en app.$tabla', (caso) => {
           c,
           `insert into app.${caso.tabla} select * from app.${caso.tabla} where false`,
         );
-        // app_api no tiene INSERT en esta tabla.
-        if (!r.ok) expect(r.codigo).toBe('42501');
+        // app_api no tiene INSERT en esta tabla. Con una columna generada (turno.rango) el
+        // «select *» se rechaza antes de mirar el privilegio (428C9); la inserción directa de abajo
+        // tiene que dar 42501 igual.
+        if (!r.ok) expect(['42501', '428C9']).toContain(r.codigo);
         const directo = await intentar(
           c,
           `insert into app.${caso.tabla} (clinica_id) values ($1)`,
@@ -226,6 +228,8 @@ describe('sin contexto o con contexto inválido', () => {
     'paciente_relacion',
     'paciente_alerta',
     'paciente_nota',
+    'turno',
+    'turno_estado_log',
   ];
 
   it.each(contextos)('%s: cero filas en todas las tablas', async (_nombre, contexto) => {

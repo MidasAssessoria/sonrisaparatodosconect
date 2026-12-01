@@ -9,10 +9,13 @@ import {
   alertaMedicaSchema,
   CATEGORIAS_ARCHIVO,
   ESTADOS_SEDE,
+  ESTADOS_TURNO,
+  ESTADOS_TURNO_ACTIVOS,
   MODULOS,
   NOMBRES_CATEGORIA_ARCHIVO,
   IDIOMAS_PACIENTE,
   ORIGENES_PACIENTE,
+  ORIGENES_TURNO,
   SECCIONES_ANAMNESIS,
   SEXOS,
   TASAS_IVA,
@@ -82,7 +85,7 @@ const SQL_CONCESIONES_EXPUESTAS = `
 
 describe('RLS en todo el schema app', () => {
   it('toda tabla tiene RLS habilitado y forzado y al menos una política', async () => {
-    expect(await tablasDeApp()).toHaveLength(29);
+    expect(await tablasDeApp()).toHaveLength(31);
     expect(await consultar(SQL_TABLAS_SIN_RLS)).toEqual([]);
   });
 
@@ -296,6 +299,10 @@ describe('privilegios', () => {
       anamnesis_respuesta: ['SELECT'],
       anamnesis_alerta: ['SELECT'],
       anamnesis_vigente: ['SELECT'],
+      // 0031–0032: los escriben solo app.crear_turno, editar_turno, cambiar_estado_turno y
+      // cancelar_turno (y el trigger del registro de estados).
+      turno: ['SELECT'],
+      turno_estado_log: ['SELECT'],
     };
     const filas = await consultar<{ tabla: string; privilegios: string[] }>(
       `select c.relname as tabla,
@@ -397,6 +404,20 @@ describe('privilegios', () => {
         'app.historial_paciente(uuid,text,integer)',
         'app.reemplazar_preguntas_anamnesis(jsonb)',
         'app.requiere_tutor(date,timestamp with time zone)',
+        // 0031–0032: agenda.
+        'app.agenda(date,date,uuid,boolean)',
+        'app.cambiar_estado_turno(uuid,text,text)',
+        'app.cancelar_turno(uuid,text)',
+        'app.crear_turno(uuid,uuid,timestamp with time zone,integer,uuid,uuid,uuid,text,boolean,text)',
+        'app.disponibilidad(date,integer,uuid,uuid,uuid,timestamp with time zone)',
+        'app.editar_turno(uuid,jsonb,boolean)',
+        'app.iso_utc(timestamp with time zone)',
+        'app.rango_turno(timestamp with time zone,integer)',
+        'app.sede_permitida(uuid)',
+        'app.sedes_permitidas()',
+        'app.turno_detalle(uuid)',
+        'app.turnos_detallados()',
+        'app.ventanas_turno(date,uuid,uuid,boolean,uuid,timestamp with time zone)',
       ].sort(),
     );
   });
@@ -438,6 +459,19 @@ describe('privilegios', () => {
           'historial_paciente',
           'guardar_anamnesis',
           'reemplazar_preguntas_anamnesis',
+          'agenda',
+          'disponibilidad',
+          'turno_detalle',
+          'sedes_permitidas',
+          'sede_permitida',
+          'ventanas_turno',
+          'turnos_detallados',
+          'iso_utc',
+          'rango_turno',
+          'crear_turno',
+          'editar_turno',
+          'cambiar_estado_turno',
+          'cancelar_turno',
         ],
       ],
     );
@@ -475,6 +509,22 @@ describe('privilegios', () => {
       // permiso del actor, contexto de clínica y app.proteger_anamnesis en cada fila).
       'app.guardar_anamnesis(uuid,integer,text,jsonb,text,text,boolean,uuid,boolean,integer,integer,integer,numeric)': true,
       'app.reemplazar_preguntas_anamnesis(jsonb)': true,
+      // 0032: lecturas con RLS y los chequeos de permiso y sede adentro.
+      'app.agenda(date,date,uuid,boolean)': false,
+      'app.disponibilidad(date,integer,uuid,uuid,uuid,timestamp with time zone)': false,
+      'app.turno_detalle(uuid)': false,
+      'app.sedes_permitidas()': false,
+      'app.sede_permitida(uuid)': false,
+      'app.ventanas_turno(date,uuid,uuid,boolean,uuid,timestamp with time zone)': false,
+      'app.turnos_detallados()': false,
+      'app.iso_utc(timestamp with time zone)': false,
+      'app.rango_turno(timestamp with time zone,integer)': false,
+      // 0032: app_api no escribe turno ni su registro; estas cuatro sí, con todas las reglas
+      // (permiso y sede del actor, horario, estados) y con RLS (FORCE).
+      'app.crear_turno(uuid,uuid,timestamp with time zone,integer,uuid,uuid,uuid,text,boolean,text)': true,
+      'app.editar_turno(uuid,jsonb,boolean)': true,
+      'app.cambiar_estado_turno(uuid,text,text)': true,
+      'app.cancelar_turno(uuid,text)': true,
     });
   });
 
@@ -545,6 +595,11 @@ describe('funciones', () => {
         'app.reemplazar_preguntas_anamnesis(jsonb)',
         // 0019: mantiene el índice de búsqueda (app_api no escribe paciente_busqueda).
         'app.indexar_paciente()',
+        // 0032: las únicas escrituras de la agenda.
+        'app.crear_turno(uuid,uuid,timestamp with time zone,integer,uuid,uuid,uuid,text,boolean,text)',
+        'app.editar_turno(uuid,jsonb,boolean)',
+        'app.cambiar_estado_turno(uuid,text,text)',
+        'app.cancelar_turno(uuid,text)',
         'app.registrar_evento(text,text,uuid,jsonb,uuid)',
         'app.siguiente_numero(text,uuid)',
         'app.tocar_sesion(uuid,integer)',
@@ -581,6 +636,8 @@ describe('triggers de auditoría y de no borrado', () => {
     'paciente_busqueda',
     'anamnesis_alerta',
     'anamnesis_vigente',
+    // El registro de estados se deriva del cambio del turno (que sí se audita) y es inmutable.
+    'turno_estado_log',
   ];
 
   async function triggers(): Promise<
@@ -631,6 +688,7 @@ describe('triggers de auditoría y de no borrado', () => {
       anamnesis_pregunta: 'configuracion',
       anamnesis: 'ficha_clinica',
       anamnesis_respuesta: 'ficha_clinica',
+      turno: 'agenda',
     });
   });
 
@@ -835,6 +893,63 @@ describe('triggers de auditoría y de no borrado', () => {
   });
 });
 
+describe('agenda (0031–0032)', () => {
+  it('las dos exclusiones existen sobre (clinica, profesional | sillón, rango) y solo cuentan los estados activos', async () => {
+    const filas = await consultar<{ nombre: string; definicion: string }>(
+      `select conname as nombre, pg_get_constraintdef(oid) as definicion from pg_constraint
+       where conrelid = 'app.turno'::regclass and contype = 'x' order by 1`,
+    );
+    expect(filas.map((f) => f.nombre)).toEqual([
+      'turno_profesional_superpuesto',
+      'turno_sillon_superpuesto',
+    ]);
+    const [profesional, sillon] = filas;
+    expect(profesional?.definicion).toMatch(
+      /^EXCLUDE USING gist \(clinica_id WITH =, profesional_id WITH =, rango WITH &&\) WHERE/,
+    );
+    expect(sillon?.definicion).toMatch(
+      /^EXCLUDE USING gist \(clinica_id WITH =, sillon_id WITH =, rango WITH &&\) WHERE \(\(\(sillon_id IS NOT NULL\)/,
+    );
+    for (const fila of filas) {
+      const estados = [...fila.definicion.matchAll(/'([^']+)'::text/g)].map((m) => m[1]);
+      expect({ nombre: fila.nombre, estados: estados.sort() }).toEqual({
+        nombre: fila.nombre,
+        estados: [...ESTADOS_TURNO_ACTIVOS].sort(),
+      });
+    }
+    // El rango es generado (no lo escribe nadie) y [inicio, fin): los turnos pegados no chocan.
+    const [rango] = await consultar<{ expresion: string }>(
+      `select pg_get_expr(d.adbin, d.adrelid) as expresion
+       from pg_attrdef d join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+       where d.adrelid = 'app.turno'::regclass and a.attname = 'rango' and a.attgenerated = 's'`,
+    );
+    expect(rango?.expresion).toBe('app.rango_turno(inicio, (duracion_min)::integer)');
+    const [pegados] = await consultar<{ chocan: boolean }>(
+      `select app.rango_turno('2030-01-01 10:00+00', 30) && app.rango_turno('2030-01-01 10:30+00', 30) as chocan`,
+    );
+    expect(pegados?.chocan).toBe(false);
+  });
+
+  it('turno tiene su defensa y su registro de estados; el registro rechaza UPDATE para todos', async () => {
+    const todas = await consultar<{ tabla: string; funcion: string; tipo: number }>(
+      `select c.relname as tabla, p.proname as funcion, t.tgtype::int as tipo
+       from pg_trigger t join pg_class c on c.oid = t.tgrelid
+       join pg_namespace n on n.oid = c.relnamespace join pg_proc p on p.oid = t.tgfoid
+       where n.nspname = 'app' and c.relname in ('turno', 'turno_estado_log')
+         and not t.tgisinternal and t.tgenabled <> 'D'`,
+    );
+    const esperados: [string, string, number][] = [
+      ['turno', 'proteger_turno', 1 | 2 | 16],
+      ['turno', 'registrar_estado_turno', 1 | 4 | 16],
+      ['turno_estado_log', 'rechazar_modificacion', 2 | 16],
+    ];
+    for (const [tabla, funcion, tipo] of esperados) {
+      const ok = todas.some((t) => t.tabla === tabla && t.funcion === funcion && t.tipo === tipo);
+      expect({ tabla, funcion, ok }).toEqual({ tabla, funcion, ok: true });
+    }
+  });
+});
+
 describe('integridad entre clínicas', () => {
   it('toda tabla de negocio tiene clinica_id NOT NULL con FK a clinica y UNIQUE (clinica_id, id)', async () => {
     const filas = await consultar<{ tabla: string; no_nulo: boolean; fk: boolean; unico: boolean }>(
@@ -901,6 +1016,10 @@ describe('valores de los CHECK sincronizados con el código', () => {
     ['anamnesis_respuesta_tipo_check', TIPOS_PREGUNTA],
     ['anamnesis_alerta_tipo_check', TIPOS_ALERTA],
     ['anamnesis_alerta_gravedad_check', GRAVEDADES_ALERTA],
+    ['turno_estado_check', ESTADOS_TURNO],
+    ['turno_origen_check', ORIGENES_TURNO],
+    ['turno_estado_log_estado_nuevo_check', ESTADOS_TURNO],
+    ['turno_estado_log_estado_anterior_check', ESTADOS_TURNO],
   ] as const)('%s coincide con el código', async (restriccion, valores) => {
     expect((await valoresDelCheck(restriccion)).sort()).toEqual([...valores].sort());
   });

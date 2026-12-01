@@ -10,6 +10,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   ROLES_SISTEMA,
   type CategoriaArchivo,
+  type EstadoSede,
+  type EstadoTurno,
+  type OrigenTurno,
   type RolSistema,
   type TasaIva,
   type TipoAlerta,
@@ -153,11 +156,11 @@ export async function crearUsuarioDePrueba(
   );
 }
 
-/** Crea una sede (abierta) con un sillón. */
+/** Crea una sede (abierta, o con `estado`) con un sillón. */
 export async function crearSedeDePrueba(
   admin: pg.Pool,
   clinicaId: string,
-  opciones: { nombre?: string } = {},
+  opciones: { nombre?: string; estado?: EstadoSede } = {},
 ): Promise<{ sedeId: string; sillonId: string }> {
   return conContextoCliente(
     admin,
@@ -166,8 +169,8 @@ export async function crearSedeDePrueba(
       // Sin usuario existente en el contexto: created_by queda NULL (el FK a usuario no se viola).
       await cliente.query("select set_config('app.usuario_id', '', true)");
       const sede = await cliente.query<{ id: string }>(
-        `insert into app.sede (clinica_id, nombre, estado) values ($1, $2, 'abierta') returning id`,
-        [clinicaId, opciones.nombre ?? `Sede ${sufijo()}`],
+        `insert into app.sede (clinica_id, nombre, estado) values ($1, $2, $3) returning id`,
+        [clinicaId, opciones.nombre ?? `Sede ${sufijo()}`, opciones.estado ?? 'abierta'],
       );
       const sedeId = sede.rows[0]?.id;
       if (!sedeId) throw new Error('No se pudo crear la sede de prueba.');
@@ -686,4 +689,281 @@ export async function crearAnamnesisDePrueba(
     },
     SIN_VERIFICAR,
   );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Agenda (Sprint 5)
+// ---------------------------------------------------------------------------------------------
+
+const TODOS_LOS_DIAS = [0, 1, 2, 3, 4, 5, 6] as const;
+
+/**
+ * Horario de una sede: una fila por día de `dias` (0 = domingo … 6 = sábado; por defecto todos) de
+ * `desde` a `hasta` (por defecto 06:00 a 22:00). Para un horario partido, llamala dos veces.
+ */
+export async function crearHorarioSedeDePrueba(
+  admin: pg.Pool,
+  opciones: {
+    clinicaId: string;
+    sedeId: string;
+    dias?: readonly number[];
+    desde?: string;
+    hasta?: string;
+    intervaloMin?: number;
+  },
+): Promise<{ horarioIds: string[] }> {
+  return conContextoCliente(
+    admin,
+    { clinicaId: opciones.clinicaId, usuarioId: randomUUID() },
+    async (cliente) => {
+      await cliente.query("select set_config('app.usuario_id', '', true)");
+      const horarioIds: string[] = [];
+      for (const dia of opciones.dias ?? TODOS_LOS_DIAS) {
+        const { rows } = await cliente.query<{ id: string }>(
+          `insert into app.sede_horario (clinica_id, sede_id, dia_semana, hora_inicio, hora_fin, intervalo_min)
+           values ($1, $2, $3, $4, $5, $6) returning id`,
+          [
+            opciones.clinicaId,
+            opciones.sedeId,
+            dia,
+            opciones.desde ?? '06:00',
+            opciones.hasta ?? '22:00',
+            opciones.intervaloMin ?? 30,
+          ],
+        );
+        horarioIds.push(rows[0]!.id);
+      }
+      return { horarioIds };
+    },
+    SIN_VERIFICAR,
+  );
+}
+
+/**
+ * Tramos de disponibilidad de un profesional en una sede: uno por día de `dias` (por defecto todos)
+ * de `desde` a `hasta` (por defecto 06:00 a 22:00), con sillón fijo opcional.
+ */
+export async function crearTramoDePrueba(
+  admin: pg.Pool,
+  opciones: {
+    clinicaId: string;
+    profesionalId: string;
+    sedeId: string;
+    dias?: readonly number[];
+    desde?: string;
+    hasta?: string;
+    sillonId?: string | null;
+  },
+): Promise<{ tramoIds: string[] }> {
+  return conContextoCliente(
+    admin,
+    { clinicaId: opciones.clinicaId, usuarioId: randomUUID() },
+    async (cliente) => {
+      await cliente.query("select set_config('app.usuario_id', '', true)");
+      const tramoIds: string[] = [];
+      for (const dia of opciones.dias ?? TODOS_LOS_DIAS) {
+        const { rows } = await cliente.query<{ id: string }>(
+          `insert into app.profesional_disponibilidad
+             (clinica_id, profesional_id, sede_id, dia_semana, hora_inicio, hora_fin, sillon_id)
+           values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+          [
+            opciones.clinicaId,
+            opciones.profesionalId,
+            opciones.sedeId,
+            dia,
+            opciones.desde ?? '06:00',
+            opciones.hasta ?? '22:00',
+            opciones.sillonId ?? null,
+          ],
+        );
+        tramoIds.push(rows[0]!.id);
+      }
+      return { tramoIds };
+    },
+    SIN_VERIFICAR,
+  );
+}
+
+/** Bloqueo de agenda de un profesional [desde, hasta). Por defecto motivo «Congreso». */
+export async function crearBloqueoDePrueba(
+  admin: pg.Pool,
+  opciones: {
+    clinicaId: string;
+    profesionalId: string;
+    desde: Date | string;
+    hasta: Date | string;
+    motivo?: string;
+  },
+): Promise<{ bloqueoId: string }> {
+  return conContextoCliente(
+    admin,
+    { clinicaId: opciones.clinicaId, usuarioId: randomUUID() },
+    async (cliente) => {
+      await cliente.query("select set_config('app.usuario_id', '', true)");
+      const { rows } = await cliente.query<{ id: string }>(
+        `insert into app.profesional_bloqueo (clinica_id, profesional_id, desde, hasta, motivo)
+         values ($1, $2, $3, $4, $5) returning id`,
+        [
+          opciones.clinicaId,
+          opciones.profesionalId,
+          instante(opciones.desde),
+          instante(opciones.hasta),
+          opciones.motivo ?? 'Congreso',
+        ],
+      );
+      return { bloqueoId: rows[0]!.id };
+    },
+    SIN_VERIFICAR,
+  );
+}
+
+function instante(valor: Date | string): string {
+  return valor instanceof Date ? valor.toISOString() : valor;
+}
+
+/** Camino de estados con el que la fábrica llega a cada estado (cada paso queda en el registro). */
+const CAMINO_ESTADO: Record<EstadoTurno, EstadoTurno[]> = {
+  agendada: [],
+  confirmada: ['confirmada'],
+  'en sala': ['confirmada', 'en sala'],
+  atendida: ['confirmada', 'en sala', 'atendida'],
+  ausente: ['ausente'],
+  cancelada: ['cancelada'],
+};
+
+/**
+ * Inserta un turno DIRECTO en la tabla, como sesión del dueño de las tablas: NO pasa por las reglas
+ * de horario, permisos ni pasado (sirve para armar turnos en el pasado, en cualquier estado o en
+ * sedes sin horario). Sí pasan las restricciones de la tabla (exclusión, FK, CHECK). Por defecto 30
+ * minutos, `agendada`, sin sillón ni tratamiento. Para llegar a `estado` recorre el camino normal
+ * (agendada → confirmada → en sala → atendida; ausente; cancelada con `motivoCancelacion`), así el
+ * registro de estados queda como en la realidad. `usuarioId` (que exista) es el autor; por defecto,
+ * el sistema (NULL). Para probar las reglas usá `crearTurno` de `@conecta/db`.
+ */
+export async function crearTurnoDePrueba(
+  admin: pg.Pool,
+  opciones: {
+    clinicaId: string;
+    sedeId: string;
+    pacienteId: string;
+    profesionalId: string;
+    inicio: Date | string;
+    duracionMin?: number;
+    sillonId?: string | null;
+    tratamientoId?: string | null;
+    estado?: EstadoTurno;
+    origen?: OrigenTurno;
+    nota?: string | null;
+    motivoCancelacion?: string;
+    usuarioId?: string;
+  },
+): Promise<{ turnoId: string }> {
+  return conContextoCliente(
+    admin,
+    { clinicaId: opciones.clinicaId, usuarioId: randomUUID() },
+    async (cliente) => {
+      await cliente.query("select set_config('app.usuario_id', $1, true)", [
+        opciones.usuarioId ?? '',
+      ]);
+      const { rows } = await cliente.query<{ id: string }>(
+        `insert into app.turno (clinica_id, sede_id, paciente_id, profesional_id, sillon_id,
+                                tratamiento_id, inicio, duracion_min, origen, nota)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
+        [
+          opciones.clinicaId,
+          opciones.sedeId,
+          opciones.pacienteId,
+          opciones.profesionalId,
+          opciones.sillonId ?? null,
+          opciones.tratamientoId ?? null,
+          instante(opciones.inicio),
+          opciones.duracionMin ?? 30,
+          opciones.origen ?? 'recepcion',
+          opciones.nota ?? null,
+        ],
+      );
+      const turnoId = rows[0]?.id;
+      if (!turnoId) throw new Error('No se pudo crear el turno de prueba.');
+      for (const estado of CAMINO_ESTADO[opciones.estado ?? 'agendada']) {
+        if (estado === 'cancelada') {
+          const motivo = opciones.motivoCancelacion ?? 'Cancelado en la prueba';
+          await cliente.query("select set_config('app.motivo_estado', $1, true)", [motivo]);
+          await cliente.query(
+            `update app.turno set estado = 'cancelada', cancelado_en = now(),
+                    cancelado_por = app.usuario_actual(), motivo_cancelacion = $2
+             where id = $1`,
+            [turnoId, motivo],
+          );
+          await cliente.query("select set_config('app.motivo_estado', '', true)");
+        } else {
+          await cliente.query('update app.turno set estado = $2 where id = $1', [turnoId, estado]);
+        }
+      }
+      return { turnoId };
+    },
+    SIN_VERIFICAR,
+  );
+}
+
+export interface AgendaDePrueba {
+  clinica: ClinicaDePrueba;
+  sedeId: string;
+  sillonId: string;
+  profesionalId: string;
+  pacienteId: string;
+  /** Recepción con la sede asignada (y como sede por defecto). */
+  recepcion: UsuarioDePrueba;
+  horarioIds: string[];
+  tramoIds: string[];
+}
+
+/**
+ * Una clínica lista para agendar: sede abierta con un sillón y horario todos los días de `desde` a
+ * `hasta` (por defecto 06:00 a 22:00), un profesional con un tramo igual en esa sede (sin sillón
+ * fijo salvo `sillonFijo`), un paciente activo y una recepcionista con esa sede. Con `clinica`, la
+ * arma dentro de esa clínica (otra sede, otro profesional).
+ */
+export async function crearAgendaDePrueba(
+  admin: pg.Pool,
+  opciones: {
+    clinica?: ClinicaDePrueba;
+    desde?: string;
+    hasta?: string;
+    sillonFijo?: boolean;
+    nombreProfesional?: string;
+  } = {},
+): Promise<AgendaDePrueba> {
+  const clinica = opciones.clinica ?? (await crearClinicaDePrueba(admin));
+  const { clinicaId } = clinica;
+  const { sedeId, sillonId } = await crearSedeDePrueba(admin, clinicaId);
+  const horario = { desde: opciones.desde ?? '06:00', hasta: opciones.hasta ?? '22:00' };
+  const { horarioIds } = await crearHorarioSedeDePrueba(admin, { clinicaId, sedeId, ...horario });
+  const { profesionalId } = await crearProfesionalDePrueba(admin, {
+    clinicaId,
+    ...(opciones.nombreProfesional ? { nombre: opciones.nombreProfesional } : {}),
+  });
+  const { tramoIds } = await crearTramoDePrueba(admin, {
+    clinicaId,
+    profesionalId,
+    sedeId,
+    ...horario,
+    sillonId: opciones.sillonFijo ? sillonId : null,
+  });
+  const { pacienteId } = await crearPacienteDePrueba(admin, { clinicaId });
+  const recepcion = await crearUsuarioDePrueba(admin, {
+    clinicaId,
+    rol: 'recepcion',
+    sedeIds: [sedeId],
+    sedeDefectoId: sedeId,
+  });
+  return {
+    clinica,
+    sedeId,
+    sillonId,
+    profesionalId,
+    pacienteId,
+    recepcion,
+    horarioIds,
+    tramoIds,
+  };
 }

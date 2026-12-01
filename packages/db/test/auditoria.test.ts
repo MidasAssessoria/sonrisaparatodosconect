@@ -555,8 +555,8 @@ describe('app.registrar_evento()', () => {
       for (const entidad of [
         'Sede; drop table x',
         // Antes de 0007 cualquiera de estos pasaba con cualquier texto. (paciente es tabla auditada
-        // desde 0019: turno todavía no existe.)
-        'turno',
+        // desde 0019 y turno desde 0031: presupuesto todavía no existe.)
+        'presupuesto',
         'cualquier_cosa',
         // Tablas que no se auditan fila por fila.
         'numerador',

@@ -572,7 +572,9 @@ describe('rendimiento con 20.000 pacientes', () => {
       },
       { confirmar: true },
     );
-  }, 180_000);
+    // Sola tarda ~110 s; con la suite entera en paralelo (desde el Sprint 5 también se siembran
+    // ~20.000 turnos en test/agenda-rendimiento.test.ts) pasó de 180 s.
+  }, 360_000);
 
   /** Mediana de varias corridas, en ms, de la función tal como la llama la API. */
   async function medir(fn: () => Promise<unknown>): Promise<number> {

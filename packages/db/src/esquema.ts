@@ -10,9 +10,11 @@ import type {
   AccionAuditoria,
   CategoriaArchivo,
   EstadoSede,
+  EstadoTurno,
   IDIOMAS_PACIENTE,
   Modulo,
   ORIGENES_PACIENTE,
+  OrigenTurno,
   SEXOS,
   TasaIva,
   TipoAlerta,
@@ -23,6 +25,7 @@ import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  customType,
   date,
   inet,
   integer,
@@ -336,6 +339,90 @@ export const RESTRICCIONES_ANAMNESIS = [
   'historial_limite',
 ] as const;
 export type RestriccionAnamnesis = (typeof RESTRICCIONES_ANAMNESIS)[number];
+
+/**
+ * Nombres de regla del Sprint 5 (agenda, migraciones 0031–0032) que la base pone en el campo
+ * `constraint` de sus errores; el campo del contrato que causó el error va en `column` (leelo con
+ * `campoDeError`). Código entre paréntesis. Los tres de choque (`turno_profesional_superpuesto`,
+ * `turno_sillon_superpuesto`, `turno_paciente_ocupado`) traen además el turno que choca en `detail`
+ * (leelo con `choqueDeTurno`). Además, reglas que ya existían: `paciente_no_encontrado` (P0002,
+ * column pacienteId). Y restricciones reales que solo saltan si alguien escribe sin pasar por las
+ * funciones (sesión del dueño de las tablas): los CHECK de turno (`turno_*_check`, 23514), las FK
+ * (`turno_*_fkey`, 23503).
+ */
+export const RESTRICCIONES_AGENDA = [
+  /** (42501) Falta agenda:ver / crear / editar / anular (o falta el contexto de clínica). */
+  'agenda_sin_permiso',
+  /** (42501, column sedeId) La sede del turno o de la consulta no es una de las del usuario. */
+  'sede_no_permitida',
+  /** (P0002) Turno que no es de la clínica. */
+  'turno_no_encontrado',
+  /** (P0002, column profesionalId) Profesional que no es de la clínica. */
+  'profesional_no_encontrado',
+  /** (22023, column duracionMin) Duración fuera de 15..480 o no múltiplo de 15. */
+  'turno_duracion',
+  /** (22023, column inicio) Inicio que no cae en un paso de 15 minutos (o falta). */
+  'turno_inicio_paso',
+  /** (22023, column inicio) Antes del comienzo del tramo de 15 minutos en curso. */
+  'turno_en_el_pasado',
+  /** (22023, column inicio) La sede no atiende ese día o el turno no entra en su horario. */
+  'turno_fuera_de_horario_sede',
+  /** (22023, column inicio) El profesional no atiende en esa sede a esa hora (fuera de sus tramos). */
+  'turno_fuera_de_tramo',
+  /** (22023, column inicio) Toca un bloqueo del profesional (vacaciones, congreso). */
+  'turno_en_bloqueo',
+  /** (22023, column inicio) No cabe y no hay un motivo más preciso. */
+  'turno_fuera_de_horario',
+  /** (22023, column sedeId) Sin sede («Todas») y el profesional no atiende en ninguna a esa hora. */
+  'turno_sin_tramo',
+  /** (22023, column sedeId) Sede próxima o cerrada: no recibe turnos. */
+  'turno_sede_no_abierta',
+  /** (22023, column sillonId) Sillón de otra sede o inactivo. */
+  'turno_sillon_invalido',
+  /** (22023, column tratamientoId) Tratamiento inactivo o de otra clínica. */
+  'turno_tratamiento_invalido',
+  /** (22023, column pacienteId) Paciente dado de baja. */
+  'turno_paciente_inactivo',
+  /** (22023, column profesionalId) Profesional desactivado. */
+  'turno_profesional_inactivo',
+  /** (22023, column nota) Nota de más de 500 caracteres. */
+  'turno_nota',
+  /** (22023, column origen) Origen que no es recepcion / online / whatsapp. */
+  'turno_origen',
+  /** (22023, column = la clave) `editarTurno`: una clave que no existe o con un valor inválido. */
+  'turno_cambios_invalidos',
+  /** (22023, column estado) Un estado que no existe. */
+  'turno_estado_invalido',
+  /** (22023, column motivo) Motivo de menos de 3 o más de 300 caracteres. */
+  'turno_motivo',
+  /** (22023, column motivo) Volver a un estado anterior sin motivo. */
+  'turno_retroceso_sin_motivo',
+  /** (22023, column motivo) Cancelar sin motivo (3 a 300). */
+  'turno_cancelacion_sin_motivo',
+  /** (22023, column hasta o fecha) Rango de la agenda inválido (más de 31 días) o día faltante. */
+  'agenda_rango',
+  /** (55000) Mover o corregir un turno que no está agendado ni confirmado. */
+  'turno_no_editable',
+  /** (55000) Cambiar un turno cancelado o ausente (son finales: no se reactivan). */
+  'turno_estado_final',
+  /**
+   * (55000, column estado) Transición no permitida: ausente desde en sala o atendida, cancelar en
+   * sala o atendido, o «cancelada» por `cambiarEstadoTurno` (se cancela con `cancelarTurno`).
+   */
+  'turno_transicion_invalida',
+  /** (55000, column estado) Ausente antes de la hora de inicio. */
+  'turno_ausente_antes_de_hora',
+  /** (23P01, column inicio) El profesional ya tiene un turno activo que se pisa. */
+  'turno_profesional_superpuesto',
+  /** (23P01, column sillonId) El sillón ya tiene un turno activo que se pisa. */
+  'turno_sillon_superpuesto',
+  /**
+   * (23505, column confirmarPacienteOcupado) El paciente ya tiene otro turno activo que se pisa.
+   * Es un aviso: con `confirmarPacienteOcupado: true` se guarda igual.
+   */
+  'turno_paciente_ocupado',
+] as const;
+export type RestriccionAgenda = (typeof RESTRICCIONES_AGENDA)[number];
 
 export type SexoPaciente = (typeof SEXOS)[number];
 export type IdiomaPaciente = (typeof IDIOMAS_PACIENTE)[number];
@@ -878,6 +965,59 @@ export const anamnesisVigente = esquemaApp.table('anamnesis_vigente', {
   ...auditoriaFila,
 });
 
+/** Rango [desde, hasta) de Postgres (`tstzrange`) como texto, p. ej. `["2026-12-01 13:00:00+00",…)`. */
+const tstzrange = customType<{ data: string; driverData: string }>({
+  dataType: () => 'tstzrange',
+});
+
+/**
+ * Turno de la agenda (0031, módulo agenda). app_api solo lo lee: se escribe con `crearTurno`,
+ * `editarTurno`, `cambiarEstadoTurno` y `cancelarTurno`. Sin superposición por profesional ni por
+ * sillón entre los activos (exclusión). `rango` = [inicio, inicio + duracionMin), generada.
+ * pacienteId y origen no cambian.
+ */
+export const turno = esquemaApp.table('turno', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clinicaId: uuid('clinica_id').notNull(),
+  sedeId: uuid('sede_id').notNull(),
+  pacienteId: uuid('paciente_id').notNull(),
+  profesionalId: uuid('profesional_id').notNull(),
+  sillonId: uuid('sillon_id'),
+  tratamientoId: uuid('tratamiento_id'),
+  inicio: timestamp('inicio', { withTimezone: true }).notNull(),
+  /** 15..480, múltiplo de 15. */
+  duracionMin: smallint('duracion_min').notNull(),
+  /** Generada: [inicio, inicio + duración). */
+  rango: tstzrange('rango')
+    .notNull()
+    .generatedAlwaysAs(sql`app.rango_turno(inicio, duracion_min)`),
+  estado: text('estado').$type<EstadoTurno>().notNull().default('agendada'),
+  origen: text('origen').$type<OrigenTurno>().notNull().default('recepcion'),
+  nota: text('nota'),
+  canceladoPor: uuid('cancelado_por'),
+  canceladoEn: timestamp('cancelado_en', { withTimezone: true }),
+  motivoCancelacion: text('motivo_cancelacion'),
+  ...auditoriaFila,
+});
+
+/**
+ * Cambios de estado de cada turno (0031): el alta (estadoAnterior null) y cada cambio, con quién,
+ * cuándo y motivo. Lo escribe la base (trigger de turno). Inmutable.
+ */
+export const turnoEstadoLog = esquemaApp.table('turno_estado_log', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clinicaId: uuid('clinica_id').notNull(),
+  turnoId: uuid('turno_id').notNull(),
+  estadoAnterior: text('estado_anterior').$type<EstadoTurno>(),
+  estadoNuevo: text('estado_nuevo').$type<EstadoTurno>().notNull(),
+  cambiadoPor: uuid('cambiado_por'),
+  cambiadoEn: timestamp('cambiado_en', { withTimezone: true })
+    .notNull()
+    .default(sql`clock_timestamp()`),
+  motivo: text('motivo'),
+  ...auditoriaFila,
+});
+
 /** Todas las tablas, para `drizzle(pool, { schema })` y para la prueba de introspección. */
 export const esquema = {
   usuario,
@@ -909,5 +1049,7 @@ export const esquema = {
   anamnesisRespuesta,
   anamnesisAlerta,
   anamnesisVigente,
+  turno,
+  turnoEstadoLog,
 };
 export type Esquema = typeof esquema;

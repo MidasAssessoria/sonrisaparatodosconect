@@ -219,9 +219,9 @@ describe('app_api no puede apagar RLS ni saltarse el contexto', () => {
         expect({ tabla, r }).toMatchObject({ tabla, r: { ok: false, codigo: '42501' } });
         if (!r.ok) expect(r.mensaje).toContain('no se borra nada');
       }
-      // Una tabla sin FK que la referencien: con una (p. ej. sillon, desde 0011) Postgres rechaza el
-      // TRUNCATE antes del trigger (0A000).
-      expect(await intentar(c, 'truncate app.tratamiento')).toMatchObject({
+      // Una tabla sin FK que la referencien: con una (p. ej. sillon desde 0011, tratamiento desde
+      // 0031) Postgres rechaza el TRUNCATE antes del trigger (0A000).
+      expect(await intentar(c, 'truncate app.agenda_config')).toMatchObject({
         ok: false,
         codigo: '42501',
       });
