@@ -19,12 +19,14 @@ import { fechaHoraSchema, idSchema } from './comun.js';
  *     caries, extracción y periodontal; otra clase en la misma cara reemplaza la caries; movilidad
  *     sube de grado cerrando el anterior). Por eso se guarda con un solo pedido atómico por diente
  *     (`POST /pacientes/:id/odontograma/cambios`): cerrar unos hallazgos y abrir otros, todo o nada.
- *     Deshacer es otro cambio (cerrar lo que se abrió y volver a abrir lo que se cerró).
+ *     Deshacer es otro cambio (cerrar lo que se abrió y volver a abrir lo que se cerró, con
+ *     `reabre` para conservar quién y cuándo lo detectó y lo realizó).
  *   - La base hace cumplir que el estado vigente sea coherente, aunque dos personas marquen a la
  *     vez: FDI del catálogo, cara solo para caries, clase de Black válida para ese diente y esa
  *     cara (`motivoClaseInvalida`), a lo sumo una caries vigente por cara, a lo sumo un hallazgo
  *     vigente de cada otro tipo por diente, movilidad 1–3, «ausente» sin estado de tratamiento y
- *     sin caries, extracción ni periodontal vigentes en el mismo diente. Si el cambio choca con lo
+ *     sin caries, extracción ni periodontal vigentes en el mismo diente, y extracción indicada sin
+ *     caries vigentes en el mismo diente. Si el cambio choca con lo
  *     que otra persona guardó en el medio, 409 `conflicto` con los hallazgos vigentes del diente
  *     en `actual` para que la pantalla se ponga al día.
  *   - Estado de tratamiento: `por_realizar` o `realizado` (null solo para «ausente»). Se cambia
@@ -115,6 +117,12 @@ export const nuevoHallazgoSchema = z
     gradoMovilidad: z.number().int().min(1).max(3).nullable().default(null),
     estado: z.enum(ESTADOS_HALLAZGO).nullable(),
     nota: z.string().trim().max(500).nullable().default(null),
+    /**
+     * Deshacer: id de un hallazgo CERRADO de este diente que se vuelve a abrir igual. La API exige
+     * que tenga el mismo tipo, cara, clase y grado, abre una fila nueva copiando `detectadoEn/Por`
+     * y `realizadoEn/Por`, y lo audita como restauración. Sin `reabre`, es un hallazgo nuevo.
+     */
+    reabre: idSchema.nullable().default(null),
   })
   .superRefine((h, ctx) => {
     const caries = h.tipo === 'caries';
@@ -142,7 +150,7 @@ export type NuevoHallazgo = z.infer<typeof nuevoHallazgoSchema>;
 /**
  * `POST /api/v1/pacientes/:id/odontograma/cambios` — `ficha_clinica:editar`. Un toque: en un
  * diente, cierra los hallazgos vigentes de `cerrar` y abre los de `agregar`, en una transacción.
- * Responde los hallazgos vigentes de ese diente. 400 con `detalles` por campo
+ * Responde `ResultadoCambioOdontograma` (vigentes del diente e ids abiertos). 400 con `detalles` por campo
  * (`agregar.<i>.claseBlack`…) si una regla no se cumple; 409 si un id de `cerrar` ya no está
  * vigente o si `agregar` choca con un hallazgo vigente (otra persona marcó en el medio), con
  * `actual` (los hallazgos vigentes del diente).
@@ -173,6 +181,12 @@ export const hallazgosDienteSchema = z.object({
 });
 export type HallazgosDiente = z.infer<typeof hallazgosDienteSchema>;
 
+/** Respuesta de `POST …/odontograma/cambios`: los vigentes del diente y los ids abiertos, en el orden de `agregar`. */
+export const resultadoCambioOdontogramaSchema = hallazgosDienteSchema.extend({
+  abiertos: z.array(idSchema),
+});
+export type ResultadoCambioOdontograma = z.infer<typeof resultadoCambioOdontogramaSchema>;
+
 /** Cuerpo del 409 de un cambio que choca con lo guardado en el medio. */
 export const errorConflictoOdontogramaSchema = z.object({
   codigo: z.literal('conflicto'),
@@ -183,7 +197,8 @@ export const errorConflictoOdontogramaSchema = z.object({
 
 /**
  * `PATCH /api/v1/hallazgos/:id/estado` — `ficha_clinica:editar`. Solo un hallazgo vigente con
- * estado (no «ausente»). Responde el `Hallazgo`.
+ * estado (no «ausente»). Responde el `Hallazgo`. Si el hallazgo ya no está vigente (otra persona
+ * lo quitó), 409 `conflicto` con `actual` (los vigentes de su diente), igual que en `cambios`.
  */
 export const cambiarEstadoHallazgoSchema = z.object({ estado: z.enum(ESTADOS_HALLAZGO) });
 export type CambiarEstadoHallazgo = z.infer<typeof cambiarEstadoHallazgoSchema>;
