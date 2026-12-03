@@ -7,7 +7,11 @@ import {
   ACCIONES,
   ACCIONES_AUDITORIA,
   alertaMedicaSchema,
+  CARAS,
   CATEGORIAS_ARCHIVO,
+  CLASES_BLACK,
+  DENTICIONES,
+  ESTADOS_HALLAZGO,
   ESTADOS_SEDE,
   ESTADOS_TURNO,
   ESTADOS_TURNO_ACTIVOS,
@@ -20,6 +24,7 @@ import {
   SEXOS,
   TASAS_IVA,
   TIPOS_ALERTA,
+  TIPOS_HALLAZGO,
   TIPOS_PREGUNTA,
   TIPOS_RELACION,
 } from '@conecta/shared';
@@ -85,7 +90,7 @@ const SQL_CONCESIONES_EXPUESTAS = `
 
 describe('RLS en todo el schema app', () => {
   it('toda tabla tiene RLS habilitado y forzado y al menos una política', async () => {
-    expect(await tablasDeApp()).toHaveLength(31);
+    expect(await tablasDeApp()).toHaveLength(35);
     expect(await consultar(SQL_TABLAS_SIN_RLS)).toEqual([]);
   });
 
@@ -136,6 +141,9 @@ describe('RLS en todo el schema app', () => {
       { tabla: 'archivo', politica: 'archivo_ficha_clinica_editar', cmd: 'UPDATE' },
       { tabla: 'archivo', politica: 'archivo_ficha_clinica_ver', cmd: 'SELECT' },
       { tabla: 'audit_log', politica: 'audit_log_modulo', cmd: 'SELECT' },
+      // 0033: los hallazgos y el historial del diente son ficha clínica: solo con ver.
+      { tabla: 'hallazgo_dental', politica: 'hallazgo_dental_ver', cmd: 'SELECT' },
+      { tabla: 'historial_diente', politica: 'historial_diente_ver', cmd: 'SELECT' },
       { tabla: 'paciente_alerta', politica: 'paciente_alerta_inactiva_editar', cmd: 'UPDATE' },
       { tabla: 'paciente_alerta', politica: 'paciente_alerta_inactiva_ver', cmd: 'SELECT' },
       { tabla: 'paciente_nota', politica: 'paciente_nota_editar_ver', cmd: 'UPDATE' },
@@ -317,6 +325,12 @@ describe('privilegios', () => {
       // cancelar_turno (y el trigger del registro de estados).
       turno: ['SELECT'],
       turno_estado_log: ['SELECT'],
+      // 0033–0034: el catálogo de dientes es fijo; hallazgos e historial los escriben solo las
+      // funciones del odontograma; los diagnósticos, por ahora, solo se leen.
+      diente_catalogo: ['SELECT'],
+      hallazgo_dental: ['SELECT'],
+      historial_diente: ['SELECT'],
+      diagnostico_catalogo: ['SELECT'],
     };
     const filas = await consultar<{ tabla: string; privilegios: string[] }>(
       `select c.relname as tabla,
@@ -428,6 +442,15 @@ describe('privilegios', () => {
         'app.sede_permitida(uuid)',
         'app.sedes_permitidas()',
         'app.turno_detalle(uuid)',
+        // 0034: odontograma.
+        'app.aplicar_cambio_odontograma(uuid,integer,uuid[],jsonb,uuid)',
+        'app.cambiar_estado_hallazgo(uuid,text)',
+        'app.agregar_entrada_historial(uuid,integer,date,text,text,text,uuid,uuid)',
+        'app.anular_entrada_historial(uuid,text)',
+        'app.odontograma(uuid,timestamp with time zone)',
+        'app.hallazgos_diente(uuid,integer)',
+        'app.historial_de_diente(uuid,integer)',
+        'app.diagnosticos_odontograma()',
       ].sort(),
     );
   });
@@ -478,6 +501,14 @@ describe('privilegios', () => {
           'editar_turno',
           'cambiar_estado_turno',
           'cancelar_turno',
+          'aplicar_cambio_odontograma',
+          'cambiar_estado_hallazgo',
+          'agregar_entrada_historial',
+          'anular_entrada_historial',
+          'odontograma',
+          'hallazgos_diente',
+          'historial_de_diente',
+          'diagnosticos_odontograma',
         ],
       ],
     );
@@ -528,6 +559,17 @@ describe('privilegios', () => {
       'app.editar_turno(uuid,jsonb,boolean)': true,
       'app.cambiar_estado_turno(uuid,text,text)': true,
       'app.cancelar_turno(uuid,text)': true,
+      // 0034: app_api solo lee las tablas del odontograma; estas funciones escriben (con el permiso
+      // del actor, el bloqueo del diente y las defensas de 0033 en cada fila) y leen con RLS por
+      // clínica y la política de ficha_clinica:ver (FORCE: también acá adentro).
+      'app.aplicar_cambio_odontograma(uuid,integer,uuid[],jsonb,uuid)': true,
+      'app.cambiar_estado_hallazgo(uuid,text)': true,
+      'app.agregar_entrada_historial(uuid,integer,date,text,text,text,uuid,uuid)': true,
+      'app.anular_entrada_historial(uuid,text)': true,
+      'app.odontograma(uuid,timestamp with time zone)': true,
+      'app.hallazgos_diente(uuid,integer)': true,
+      'app.historial_de_diente(uuid,integer)': true,
+      'app.diagnosticos_odontograma()': true,
     });
   });
 
@@ -606,6 +648,15 @@ describe('funciones', () => {
         'app.editar_turno(uuid,jsonb,boolean)',
         'app.cambiar_estado_turno(uuid,text,text)',
         'app.cancelar_turno(uuid,text)',
+        // 0034: el odontograma (escrituras y lecturas de ficha clínica).
+        'app.aplicar_cambio_odontograma(uuid,integer,uuid[],jsonb,uuid)',
+        'app.cambiar_estado_hallazgo(uuid,text)',
+        'app.agregar_entrada_historial(uuid,integer,date,text,text,text,uuid,uuid)',
+        'app.anular_entrada_historial(uuid,text)',
+        'app.odontograma(uuid,timestamp with time zone)',
+        'app.hallazgos_diente(uuid,integer)',
+        'app.historial_de_diente(uuid,integer)',
+        'app.diagnosticos_odontograma()',
         'app.registrar_evento(text,text,uuid,jsonb,uuid)',
         'app.siguiente_numero(text,uuid)',
         'app.tocar_sesion(uuid,integer)',
@@ -644,6 +695,8 @@ describe('triggers de auditoría y de no borrado', () => {
     'anamnesis_vigente',
     // El registro de estados se deriva del cambio del turno (que sí se audita) y es inmutable.
     'turno_estado_log',
+    // 0033: referencia global y fija (sin clínica donde registrar, y nadie la escribe).
+    'diente_catalogo',
   ];
 
   async function triggers(): Promise<
@@ -695,6 +748,9 @@ describe('triggers de auditoría y de no borrado', () => {
       anamnesis: 'ficha_clinica',
       anamnesis_respuesta: 'ficha_clinica',
       turno: 'agenda',
+      hallazgo_dental: 'ficha_clinica',
+      historial_diente: 'ficha_clinica',
+      diagnostico_catalogo: 'configuracion',
     });
   });
 
@@ -956,6 +1012,105 @@ describe('agenda (0031–0032)', () => {
   });
 });
 
+describe('odontograma (0033–0034)', () => {
+  it('las únicas tablas sin clinica_id son las globales previstas; diente_catalogo, fija y sin escrituras', async () => {
+    const filas = await consultar<{ tabla: string }>(
+      `select c.relname as tabla from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname = 'app' and c.relkind in ('r', 'p') and c.relname <> 'migracion'
+         and not exists (select 1 from pg_attribute a where a.attrelid = c.oid
+                         and a.attname = 'clinica_id' and not a.attisdropped)
+       order by 1`,
+    );
+    expect(filas.map((f) => f.tabla)).toEqual(SIN_CLINICA);
+    // diente_catalogo: una sola política (SELECT), ninguna de escritura (ni el dueño escribe:
+    // FORCE), y triggers que rechazan UPDATE, DELETE y TRUNCATE para todos.
+    const politicas = await consultar<{ cmd: string; qual: string }>(
+      `select cmd, qual from pg_policies where schemaname = 'app' and tablename = 'diente_catalogo'`,
+    );
+    expect(politicas.map((p) => p.cmd)).toEqual(['SELECT']);
+    expect(politicas[0]?.qual).toMatch(/clinica_actual\(\) IS NOT NULL/);
+    const triggers = await consultar<{ funcion: string; tipo: number }>(
+      `select p.proname as funcion, t.tgtype::int as tipo from pg_trigger t
+       join pg_proc p on p.oid = t.tgfoid
+       where t.tgrelid = 'app.diente_catalogo'::regclass and not t.tgisinternal order by 1`,
+    );
+    expect(triggers).toEqual([
+      { funcion: 'fijar_auditoria_fila', tipo: 1 | 2 | 4 | 16 },
+      { funcion: 'rechazar_borrado', tipo: 2 | 8 | 32 },
+      { funcion: 'rechazar_modificacion', tipo: 2 | 16 },
+    ]);
+    await enTransaccion(admin, {}, async (c) => {
+      await expect(
+        c.query(
+          "insert into app.diente_catalogo (fdi, denticion, tipo, anterior) values (19, 'adulto', 'molar', false)",
+        ),
+      ).rejects.toThrow(/row-level security/);
+    });
+  });
+
+  it('los invariantes de los vigentes están en la base: únicos parciales y exclusión de «ausente»', async () => {
+    const indices = await consultar<{ nombre: string; definicion: string }>(
+      `select indexrelid::regclass::text as nombre, pg_get_indexdef(indexrelid) as definicion
+       from pg_index where indrelid = 'app.hallazgo_dental'::regclass and indisunique
+         and indexrelid::regclass::text like '%vigente_key' order by 1`,
+    );
+    expect(indices.map((i) => i.nombre)).toEqual([
+      'app.hallazgo_dental_caries_vigente_key',
+      'app.hallazgo_dental_tipo_vigente_key',
+    ]);
+    expect(indices[0]?.definicion).toMatch(
+      /\(clinica_id, paciente_id, fdi, cara\) WHERE \(\(vigente_hasta IS NULL\) AND \(tipo = 'caries'::text\)\)/,
+    );
+    expect(indices[1]?.definicion).toMatch(
+      /\(clinica_id, paciente_id, fdi, tipo\) WHERE \(\(vigente_hasta IS NULL\) AND \(tipo <> 'caries'::text\)\)/,
+    );
+    const exclusiones = await consultar<{ nombre: string; definicion: string }>(
+      `select conname as nombre, pg_get_constraintdef(oid) as definicion from pg_constraint
+       where conrelid = 'app.hallazgo_dental'::regclass and contype = 'x' order by 1`,
+    );
+    expect(exclusiones.map((e) => e.nombre)).toEqual([
+      'hallazgo_dental_ausente_excluye',
+      'hallazgo_dental_extraccion_excluye',
+    ]);
+    const [exclusion, extraccion] = exclusiones;
+    expect(extraccion?.definicion).toContain(
+      "(tipo = 'extraccion_indicada'::text))::integer) WITH <>) WHERE",
+    );
+    expect(
+      [
+        ...new Set(
+          [...(extraccion?.definicion ?? '').matchAll(/'([^']+)'::text/g)].map((m) => m[1]),
+        ),
+      ].sort(),
+    ).toEqual(['caries', 'extraccion_indicada']);
+    expect(exclusion?.definicion).toMatch(
+      /^EXCLUDE USING gist \(clinica_id WITH =, paciente_id WITH =, fdi WITH =, /,
+    );
+    expect(exclusion?.definicion).toContain("(tipo = 'ausente'::text))::integer) WITH <>) WHERE");
+    expect(exclusion?.definicion).toContain('(vigente_hasta IS NULL)');
+    const tipos = [...(exclusion?.definicion ?? '').matchAll(/'([^']+)'::text/g)].map((m) => m[1]);
+    expect([...new Set(tipos)].sort()).toEqual(
+      ['ausente', 'caries', 'extraccion_indicada', 'periodontal'].sort(),
+    );
+    // Defensas: hallazgos e historial con su trigger de protección (para todos).
+    const defensas = await consultar<{ tabla: string; funcion: string; tipo: number }>(
+      `select c.relname as tabla, p.proname as funcion, t.tgtype::int as tipo
+       from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
+       where p.proname in ('proteger_hallazgo', 'proteger_historial_diente') order by 1`,
+    );
+    expect(defensas).toEqual([
+      { tabla: 'hallazgo_dental', funcion: 'proteger_hallazgo', tipo: 1 | 2 | 4 | 16 },
+      { tabla: 'historial_diente', funcion: 'proteger_historial_diente', tipo: 1 | 2 | 4 | 16 },
+    ]);
+  });
+});
+
+/**
+ * Tablas sin clinica_id: identidad, sesión y raíz del tenant, y la referencia global del odontograma
+ * (0033: anatomía fija, no un dato de una clínica).
+ */
+const SIN_CLINICA = ['clinica', 'diente_catalogo', 'sesion', 'usuario'];
+
 describe('integridad entre clínicas', () => {
   it('toda tabla de negocio tiene clinica_id NOT NULL con FK a clinica y UNIQUE (clinica_id, id)', async () => {
     const filas = await consultar<{ tabla: string; no_nulo: boolean; fk: boolean; unico: boolean }>(
@@ -1026,6 +1181,11 @@ describe('valores de los CHECK sincronizados con el código', () => {
     ['turno_origen_check', ORIGENES_TURNO],
     ['turno_estado_log_estado_nuevo_check', ESTADOS_TURNO],
     ['turno_estado_log_estado_anterior_check', ESTADOS_TURNO],
+    ['hallazgo_dental_tipo_check', TIPOS_HALLAZGO],
+    ['hallazgo_dental_cara_check', CARAS],
+    ['hallazgo_dental_clase_black_check', CLASES_BLACK],
+    ['hallazgo_dental_estado_check', ESTADOS_HALLAZGO],
+    ['diente_catalogo_denticion_check', DENTICIONES],
   ] as const)('%s coincide con el código', async (restriccion, valores) => {
     expect((await valoresDelCheck(restriccion)).sort()).toEqual([...valores].sort());
   });

@@ -26,6 +26,8 @@ export {
   crearArchivoDePrueba,
   crearFirmaDePrueba,
   crearClinicaDePrueba,
+  crearEntradaHistorialDePrueba,
+  crearHallazgoDePrueba,
   crearInvitacionDePrueba,
   crearPacienteDePrueba,
   crearProfesionalDePrueba,

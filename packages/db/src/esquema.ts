@@ -8,7 +8,11 @@
 import type {
   Accion,
   AccionAuditoria,
+  Cara,
   CategoriaArchivo,
+  ClaseBlack,
+  Denticion,
+  EstadoHallazgo,
   EstadoSede,
   EstadoTurno,
   IDIOMAS_PACIENTE,
@@ -18,6 +22,8 @@ import type {
   SEXOS,
   TasaIva,
   TipoAlerta,
+  TipoDiente,
+  TipoHallazgo,
   TipoPregunta,
   TipoRelacion,
 } from '@conecta/shared';
@@ -434,6 +440,105 @@ export const RESTRICCIONES_AGENDA = [
   'turno_paciente_ocupado',
 ] as const;
 export type RestriccionAgenda = (typeof RESTRICCIONES_AGENDA)[number];
+
+/**
+ * Nombres de regla del Sprint 6 (odontograma, migraciones 0033–0034) que la base pone en el campo
+ * `constraint` de sus errores; el campo del contrato va en `column` (leelo con `campoDeError`). Código
+ * entre paréntesis. El conflicto (`odontograma_conflicto`) trae además `{ pacienteId, fdi }` en
+ * `detail` (leelo con `conflictoOdontograma`). Además, reglas que ya existían:
+ * `paciente_no_encontrado` (P0002, column pacienteId). Y restricciones reales que solo saltan si
+ * alguien escribe sin pasar por las funciones (sesión del dueño de las tablas): los CHECK de
+ * hallazgo_dental e historial_diente (23514), sus FK (23503), `hallazgo_dental_caries_vigente_key` /
+ * `hallazgo_dental_tipo_vigente_key` (23505) y `hallazgo_dental_ausente_excluye` (23P01).
+ */
+export const RESTRICCIONES_ODONTOGRAMA = [
+  /** (42501) Falta ficha_clinica:ver / crear / editar / anular (o falta el contexto de clínica). */
+  'ficha_clinica_sin_permiso',
+  /** (P0002) Hallazgo que no es de la clínica (o no se ve). */
+  'hallazgo_no_encontrado',
+  /** (P0002) Entrada del historial que no es de la clínica (o no se ve). */
+  'historial_no_encontrado',
+  /** (22023, column fdi) El número de diente no existe en el catálogo. */
+  'odontograma_fdi_invalido',
+  /** (22023, column pacienteId) Paciente dado de baja: no se marca ni se agrega historial. */
+  'odontograma_paciente_inactivo',
+  /** (22023, column turnoId) Turno que no es de este paciente (o no existe). */
+  'odontograma_turno_invalido',
+  /** (22023, column agregar) Ni `cerrar` ni `agregar`: no hay nada para guardar. */
+  'odontograma_cambio_vacio',
+  /**
+   * (22023, column cerrar | agregar | cerrar.<i>) Más de 20 para cerrar o de 10 para agregar,
+   * `agregar` que no es una lista, o un id de `cerrar` repetido (o nulo).
+   */
+  'odontograma_cambio_invalido',
+  /** (22023, column agregar.<i> o agregar.<i>.<clave>) Elemento que no es un objeto o clave desconocida. */
+  'hallazgo_invalido',
+  /** (22023, column agregar.<i>.tipo) Tipo que no es uno de TIPOS_HALLAZGO. */
+  'hallazgo_tipo',
+  /** (22023, column agregar.<i>.cara) Cara inválida, caries sin cara o cara en un hallazgo que no es caries. */
+  'hallazgo_cara',
+  /**
+   * (22023, column agregar.<i>.claseBlack) Clase inválida, caries sin clase, clase en otro tipo, o
+   * clase que no corresponde a ese diente y esa cara (mensaje = `motivoClaseInvalida`).
+   */
+  'hallazgo_clase_black',
+  /** (22023, column agregar.<i>.gradoMovilidad) Grado fuera de 1–3, movilidad sin grado o grado en otro tipo. */
+  'hallazgo_grado_movilidad',
+  /**
+   * (22023, column agregar.<i>.estado; en `cambiarEstadoHallazgo`, column estado) Estado inválido,
+   * ausente con estado u otro tipo sin estado.
+   */
+  'hallazgo_estado',
+  /** (22023, column agregar.<i>.nota) Nota que no es texto o de más de 500 caracteres. */
+  'hallazgo_nota',
+  /** (22023, column agregar.<i>.cara o .tipo) El pedido marca dos veces lo mismo. */
+  'hallazgo_repetido',
+  /** (22023, column agregar.<i>.tipo) El pedido marca ausente junto con caries, extracción o periodontal. */
+  'hallazgo_ausente_incompatible',
+  /** (22023, column agregar.<i>.tipo) El pedido marca extracción indicada junto con caries. */
+  'hallazgo_extraccion_incompatible',
+  /**
+   * (22023, column agregar.<i>.reabre) `reabre` que no es un hallazgo CERRADO de este paciente y
+   * diente con el mismo tipo, cara, clase y grado (o no es un id).
+   */
+  'hallazgo_reabre',
+  /** (22023, column estado) Cambiar el estado de un «ausente» (no lleva estado). */
+  'hallazgo_sin_estado',
+  /**
+   * (40001, column cerrar.<i> | agregar.<i>.cara | agregar.<i>.tipo | estado) El cambio choca con lo
+   * guardado en el medio: un id de `cerrar` ya no está vigente (o no es de este paciente y diente),
+   * lo que se agrega choca con un hallazgo vigente, o (`cambiarEstadoHallazgo`, column estado) el
+   * hallazgo ya no está vigente. `detail` = `{ pacienteId, fdi }`. La API responde 409 con `actual`.
+   */
+  'odontograma_conflicto',
+  /** (55000) Editar una fila cerrada escribiendo directo (sin las funciones). */
+  'hallazgo_cerrado',
+  /** (55000) Editar un hallazgo vigente en algo que no sea estado, cierre o presupuesto (solo sin funciones). */
+  'hallazgo_inmutable',
+  /** (22023, column diagnostico) Entrada sin diagnóstico, tratamiento ni nota. */
+  'historial_vacio',
+  /** (22023, column diagnostico) Diagnóstico de más de 200 caracteres. */
+  'historial_diagnostico',
+  /** (22023, column tratamiento) Tratamiento de más de 200 caracteres. */
+  'historial_tratamiento',
+  /** (22023, column nota) Nota de más de 1000 caracteres. */
+  'historial_nota',
+  /** (22023, column fecha) Fecha posterior a hoy en la zona de la clínica. */
+  'historial_fecha_futura',
+  /** (22023, column fecha) Fecha anterior a 1900. */
+  'historial_fecha_invalida',
+  /** (22023, column profesionalId) Profesional inactivo o de otra clínica. */
+  'historial_profesional_invalido',
+  /** (22023, column turnoId) Turno que no es de este paciente (o no existe). */
+  'historial_turno_invalido',
+  /** (22023, column motivo) Motivo de anulación de menos de 3 o más de 300 caracteres. */
+  'historial_motivo',
+  /** (55000) Anular (o cambiar) una entrada ya anulada. */
+  'historial_ya_anulado',
+  /** (55000) Editar una entrada del historial (solo sin funciones: se anula y se agrega otra). */
+  'historial_inmutable',
+] as const;
+export type RestriccionOdontograma = (typeof RESTRICCIONES_ODONTOGRAMA)[number];
 
 export type SexoPaciente = (typeof SEXOS)[number];
 export type IdiomaPaciente = (typeof IDIOMAS_PACIENTE)[number];
@@ -1029,6 +1134,87 @@ export const turnoEstadoLog = esquemaApp.table('turno_estado_log', {
   ...auditoriaFila,
 });
 
+/**
+ * Las 52 piezas FDI (0033). Global (sin clínica) y fija: nadie la escribe. `tipo` y `anterior`
+ * salen de `tipoDiente` de `@conecta/shared` (la base lo verifica con app.tipo_diente).
+ */
+export const dienteCatalogo = esquemaApp.table('diente_catalogo', {
+  fdi: smallint('fdi').primaryKey(),
+  denticion: text('denticion').$type<Denticion>().notNull(),
+  tipo: text('tipo').$type<TipoDiente>().notNull(),
+  anterior: boolean('anterior').notNull(),
+  ...auditoriaFila,
+});
+
+/**
+ * Hallazgo del odontograma (0033, ficha_clinica), una fila por hallazgo en el tiempo:
+ * `vigenteHasta` null = vigente. app_api solo lo lee (con ficha_clinica:ver): se escribe con
+ * `aplicarCambioOdontograma` y `cambiarEstadoHallazgo`. Una fila cerrada no cambia más.
+ */
+export const hallazgoDental = esquemaApp.table('hallazgo_dental', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clinicaId: uuid('clinica_id').notNull(),
+  pacienteId: uuid('paciente_id').notNull(),
+  fdi: smallint('fdi').notNull(),
+  tipo: text('tipo').$type<TipoHallazgo>().notNull(),
+  /** Solo caries. */
+  cara: text('cara').$type<Cara>(),
+  /** Solo caries. */
+  claseBlack: text('clase_black').$type<ClaseBlack>(),
+  /** Solo movilidad: 1 a 3. */
+  gradoMovilidad: smallint('grado_movilidad'),
+  /** null solo para «ausente». */
+  estado: text('estado').$type<EstadoHallazgo>(),
+  nota: text('nota'),
+  detectadoEn: timestamp('detectado_en', { withTimezone: true }).notNull().defaultNow(),
+  detectadoPor: uuid('detectado_por'),
+  realizadoEn: timestamp('realizado_en', { withTimezone: true }),
+  realizadoPor: uuid('realizado_por'),
+  turnoId: uuid('turno_id'),
+  vigenteDesde: timestamp('vigente_desde', { withTimezone: true }).notNull().defaultNow(),
+  vigenteHasta: timestamp('vigente_hasta', { withTimezone: true }),
+  cerradoPor: uuid('cerrado_por'),
+  /** Ítem del presupuesto (Sprint 8; sin FK todavía). */
+  presupuestoItemId: uuid('presupuesto_item_id'),
+  /** Deshacer: el hallazgo cerrado que esta fila vuelve a abrir (null = hallazgo nuevo). */
+  reabreId: uuid('reabre_id'),
+  ...auditoriaFila,
+});
+
+/**
+ * Historial clínico de un diente (0033, ficha_clinica). Solo se agrega
+ * (`agregarEntradaHistorial`); lo único que cambia es la anulación (`anularEntradaHistorial`).
+ * `createdBy`/`createdAt` = quién y cuándo la registró. (`historialDienteTabla` y no
+ * `historialDiente`: ese nombre es la función de lectura de `@conecta/db`.)
+ */
+export const historialDienteTabla = esquemaApp.table('historial_diente', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clinicaId: uuid('clinica_id').notNull(),
+  pacienteId: uuid('paciente_id').notNull(),
+  fdi: smallint('fdi').notNull(),
+  /** Fecha clínica, `YYYY-MM-DD`. */
+  fecha: date('fecha').notNull(),
+  diagnostico: text('diagnostico'),
+  tratamiento: text('tratamiento'),
+  nota: text('nota'),
+  profesionalId: uuid('profesional_id'),
+  turnoId: uuid('turno_id'),
+  anuladoEn: timestamp('anulado_en', { withTimezone: true }),
+  anuladoPor: uuid('anulado_por'),
+  motivoAnulacion: text('motivo_anulacion'),
+  ...auditoriaFila,
+});
+
+/** Diagnósticos sugeridos para el historial, por clínica (0033, configuracion). */
+export const diagnosticoCatalogo = esquemaApp.table('diagnostico_catalogo', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clinicaId: uuid('clinica_id').notNull(),
+  texto: text('texto').notNull(),
+  orden: integer('orden').notNull().default(0),
+  activo: boolean('activo').notNull().default(true),
+  ...auditoriaFila,
+});
+
 /** Todas las tablas, para `drizzle(pool, { schema })` y para la prueba de introspección. */
 export const esquema = {
   usuario,
@@ -1062,5 +1248,9 @@ export const esquema = {
   anamnesisVigente,
   turno,
   turnoEstadoLog,
+  dienteCatalogo,
+  hallazgoDental,
+  historialDienteTabla,
+  diagnosticoCatalogo,
 };
 export type Esquema = typeof esquema;

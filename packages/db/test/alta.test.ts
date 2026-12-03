@@ -8,6 +8,9 @@ import { crearBaseVacia, crearClinicaDePrueba } from '../src/pruebas/index.js';
 import { enTransaccion, intentar, nuevoPool, urls, valor } from './ayudas.js';
 
 const admin = nuevoPool(urls().urlAdmin);
+/** Sprint 6: 13 hallazgos de Ana (uno cerrado) y 5 de Mateo; 4 entradas de Ana y 1 de Mateo. */
+const HALLAZGOS_DEMO = 18;
+const HISTORIAL_DEMO = 5;
 
 async function permisos(clinicaId: string): Promise<Map<string, Set<string>>> {
   return enTransaccion(admin, { clinica: clinicaId }, async (c) => {
@@ -186,6 +189,8 @@ describe('semilla de desarrollo', () => {
         relaciones: 1,
         anamnesis: 2,
         turnos: TURNOS_DEMO,
+        hallazgos: HALLAZGOS_DEMO,
+        historial: HISTORIAL_DEMO,
       },
     });
     const segunda = await sembrarDemo(admin);
@@ -201,6 +206,8 @@ describe('semilla de desarrollo', () => {
         relaciones: 0,
         anamnesis: 0,
         turnos: 0,
+        hallazgos: 0,
+        historial: 0,
       },
     });
 
@@ -265,6 +272,33 @@ describe('semilla de desarrollo', () => {
         await valor(c, 'select count(*)::int from app.alertas_medicas($1)', [DEMO.pacientes.mateo]),
       ).toBe(0);
       await esperarDemoCompleta(c);
+      // Sprint 6: odontograma de Ana (adulto) y de Mateo (temporal, en edad de dentición mixta).
+      const ana = await valor<{
+        hallazgos: { fdi: number; tipo: string }[];
+        denticion: { sugerida: string; mixta: boolean };
+      }>(c, 'select app.odontograma($1)', [DEMO.pacientes.ana]);
+      expect(ana.hallazgos).toHaveLength(12);
+      expect(ana.denticion).toEqual({ sugerida: 'adulto', mixta: false });
+      expect(ana.hallazgos.filter((h) => h.fdi === 46).map((h) => h.tipo)).toEqual([
+        'corona',
+        'endodoncia',
+      ]);
+      const mateo = await valor<{
+        hallazgos: unknown[];
+        denticion: { sugerida: string; mixta: boolean };
+      }>(c, 'select app.odontograma($1)', [DEMO.pacientes.mateo]);
+      expect(mateo.hallazgos).toHaveLength(5);
+      expect(mateo.denticion).toEqual({ sugerida: 'temporal', mixta: true });
+      const historial46 = await valor<{ entradas: { diagnostico: string | null }[] }>(
+        c,
+        'select app.historial_de_diente($1, 46)',
+        [DEMO.pacientes.ana],
+      );
+      expect(historial46.entradas.map((e) => e.diagnostico)).toEqual([
+        null,
+        'Pulpitis irreversible',
+        'Caries oclusal profunda',
+      ]);
     });
   });
 
@@ -320,6 +354,8 @@ describe('semilla de desarrollo', () => {
           relaciones: 1,
           anamnesis: 2,
           turnos: TURNOS_DEMO,
+          hallazgos: HALLAZGOS_DEMO,
+          historial: HISTORIAL_DEMO,
         },
       });
       expect((await sembrarDemo(pool)).agregados).toEqual({
@@ -330,6 +366,8 @@ describe('semilla de desarrollo', () => {
         relaciones: 0,
         anamnesis: 0,
         turnos: 0,
+        hallazgos: 0,
+        historial: 0,
       });
       await enTransaccion(pool, { clinica: DEMO.clinicaId, usuario: DEMO.duenoId }, async (c) => {
         await esperarDemoCompleta(c);

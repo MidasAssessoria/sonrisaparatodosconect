@@ -14,14 +14,24 @@ import type {
   Anamnesis,
   CambiarEstadoTurno,
   CrearAnamnesis,
+  CrearEntradaHistorial,
+  Diagnosticos,
   CrearPaciente,
   Disponibilidad,
   EditarPaciente,
   EditarRelacion,
+  EntradaHistorialDiente,
+  EstadoHallazgo,
   EstadoMembresia,
   FILTROS_PACIENTES,
+  Hallazgo,
+  HallazgosDiente,
+  HistorialDiente,
   Modulo,
+  NuevoHallazgo,
+  Odontograma,
   OpcionesAgenda,
+  ResultadoCambioOdontograma,
   OrigenTurno,
   Paciente,
   PacienteResumen,
@@ -1943,4 +1953,290 @@ export async function registrarAvisoPacienteOcupado(
     entidadId: turnoId,
     detalle: { aviso: 'paciente_ocupado' },
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Odontograma (Sprint 6, migraciones 0033–0034). Errores: nombre de regla en `constraint`
+// (`RESTRICCIONES_ODONTOGRAMA`) y campo del contrato en `column` (`campoDeError`); el conflicto trae
+// `{ pacienteId, fdi }` en `detail` (`conflictoOdontograma`). Todas exigen el contexto de clínica.
+// ---------------------------------------------------------------------------------------------
+
+/** Un cambio de un toque sobre un diente (`CambioOdontograma` del contrato, ya validado). */
+export interface DatosCambioOdontograma {
+  fdi: number;
+  /** Ids de hallazgos vigentes de ese diente que se cierran (hasta 20). */
+  cerrar?: readonly string[] | undefined;
+  /**
+   * Hallazgos que se abren (hasta 10), con la forma de `NuevoHallazgo` (`reabre`: deshacer, el id
+   * de un hallazgo cerrado de este diente igual al que se agrega).
+   */
+  agregar?: readonly Partial<NuevoHallazgo>[] | undefined;
+  turnoId?: string | null | undefined;
+}
+
+/**
+ * `app.odontograma(paciente, ahora)` (`ficha_clinica:ver`): los hallazgos vigentes del paciente
+ * (por fdi, tipo y cara), su edad (años cumplidos hoy en la zona de la clínica; null sin fecha de
+ * nacimiento) y la dentición: `sugerida` «temporal» si es menor de `clinica.edad_pediatrica`
+ * (si no, o sin fecha, «adulto»); `mixta` si tiene de 6 años a la edad pediátrica (sin incluirla) o
+ * hallazgos vigentes en las dos denticiones. Forma de `odontogramaSchema`. La API registra el `ver`.
+ * Errores: ficha_clinica_sin_permiso (42501), paciente_no_encontrado (P0002).
+ */
+export async function obtenerOdontograma(
+  tx: TransaccionConecta,
+  pacienteId: string,
+  opciones: { ahora?: Date | undefined } = {},
+): Promise<Odontograma> {
+  const { rows } = await tx.execute<{ odontograma: Odontograma }>(
+    sql`select app.odontograma(${pacienteId}::uuid, ${ahoraSql(opciones.ahora)}) as odontograma`,
+  );
+  return primera(rows, 'app.odontograma').odontograma;
+}
+
+/**
+ * `app.hallazgos_diente(paciente, fdi)` (`ficha_clinica:ver`): los hallazgos vigentes de un diente
+ * (`hallazgosDienteSchema`). Es el `actual` del 409 de un cambio que choca.
+ * Errores: ficha_clinica_sin_permiso (42501), paciente_no_encontrado (P0002),
+ * odontograma_fdi_invalido (22023, column fdi).
+ */
+export async function hallazgosDiente(
+  tx: TransaccionConecta,
+  pacienteId: string,
+  fdi: number,
+): Promise<HallazgosDiente> {
+  const { rows } = await tx.execute<{ diente: HallazgosDiente }>(
+    sql`select app.hallazgos_diente(${pacienteId}::uuid, ${fdi}::integer) as diente`,
+  );
+  return primera(rows, 'app.hallazgos_diente').diente;
+}
+
+/**
+ * `app.aplicar_cambio_odontograma(paciente, fdi, cerrar, agregar, turno)` (`ficha_clinica:editar`
+ * y `ficha_clinica:ver`): un toque, todo o nada. Valida el pedido, bloquea el diente del paciente,
+ * cierra los de `cerrar` (cada uno tiene que ser un hallazgo vigente de ese paciente y diente) y abre
+ * los de `agregar`. Devuelve los vigentes del diente y los ids abiertos en el orden de `agregar`
+ * (`resultadoCambioOdontogramaSchema`). Deshacer es otro cambio: cerrar lo que se abrió y volver a
+ * abrir lo que se cerró con `reabre` (fila nueva con `reabre_id`, que copia detectado en/por y, si
+ * nace realizado y el original lo estaba, realizado en/por; nota y estado son los del pedido).
+ * Errores (ver `RESTRICCIONES_ODONTOGRAMA`): ficha_clinica_sin_permiso (42501),
+ * paciente_no_encontrado (P0002), odontograma_fdi_invalido, odontograma_paciente_inactivo,
+ * odontograma_turno_invalido, odontograma_cambio_vacio, odontograma_cambio_invalido,
+ * hallazgo_invalido, hallazgo_tipo, hallazgo_cara, hallazgo_clase_black, hallazgo_grado_movilidad,
+ * hallazgo_estado, hallazgo_nota, hallazgo_repetido, hallazgo_ausente_incompatible,
+ * hallazgo_extraccion_incompatible, hallazgo_reabre (22023, 400 con
+ * `column` = `agregar.<i>.<campo>`, `cerrar.<i>`…) y odontograma_conflicto (40001, 409: usá
+ * `intentarCambioOdontograma` para tener `actual`).
+ */
+export async function aplicarCambioOdontograma(
+  tx: TransaccionConecta,
+  pacienteId: string,
+  cambio: DatosCambioOdontograma,
+): Promise<ResultadoCambioOdontograma> {
+  const cerrar = `{${(cambio.cerrar ?? []).join(',')}}`;
+  const { rows } = await tx.execute<{ diente: ResultadoCambioOdontograma }>(sql`
+    select app.aplicar_cambio_odontograma(
+      ${pacienteId}::uuid, ${cambio.fdi}::integer, ${cerrar}::uuid[],
+      ${JSON.stringify(cambio.agregar ?? [])}::jsonb, ${cambio.turnoId ?? null}::uuid) as diente`);
+  return primera(rows, 'app.aplicar_cambio_odontograma').diente;
+}
+
+/**
+ * El conflicto de un cambio del odontograma (o de un cambio de estado sobre un hallazgo que ya no
+ * está vigente), leído del error (sin parsear el mensaje).
+ */
+export interface ConflictoOdontograma {
+  /** Mensaje de la base, listo para mostrar (sin datos clínicos): «Otra persona ya quitó…». */
+  mensaje: string;
+  /** Campo que chocó: `cerrar.<i>`, `agregar.<i>.cara`, `agregar.<i>.tipo` o `estado`. */
+  campo: string | null;
+  pacienteId: string | null;
+  fdi: number | null;
+}
+
+/**
+ * Lee el error `odontograma_conflicto` (40001) de `aplicarCambioOdontograma` o de
+ * `cambiarEstadoHallazgo`: mensaje, campo y los
+ * ids del `detail`. Recorre la cadena de `cause` (Drizzle envuelve el error de `pg`). null si no es
+ * ese error.
+ */
+export function conflictoOdontograma(error: unknown): ConflictoOdontograma | null {
+  let actual: unknown = error;
+  for (let i = 0; i < 5 && typeof actual === 'object' && actual !== null; i++) {
+    const e = actual as {
+      code?: unknown;
+      constraint?: unknown;
+      column?: unknown;
+      detail?: unknown;
+      message?: unknown;
+    };
+    if (typeof e.code === 'string' && e.constraint === 'odontograma_conflicto') {
+      let detalle: Record<string, unknown> = {};
+      if (typeof e.detail === 'string') {
+        try {
+          const leido: unknown = JSON.parse(e.detail);
+          if (typeof leido === 'object' && leido !== null)
+            detalle = leido as Record<string, unknown>;
+        } catch {
+          detalle = {};
+        }
+      }
+      return {
+        mensaje: typeof e.message === 'string' ? e.message : '',
+        campo: typeof e.column === 'string' && e.column !== '' ? e.column : null,
+        pacienteId: typeof detalle['pacienteId'] === 'string' ? detalle['pacienteId'] : null,
+        fdi: typeof detalle['fdi'] === 'number' ? detalle['fdi'] : null,
+      };
+    }
+    actual = (actual as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
+/** Resultado de `intentarCambioOdontograma`. */
+export type IntentoCambioOdontograma =
+  | { ok: true; resultado: ResultadoCambioOdontograma }
+  | { ok: false; conflicto: ConflictoOdontograma; actual: HallazgosDiente };
+
+/** Resultado de `intentarCambioEstadoHallazgo`. */
+export type IntentoCambioEstado =
+  | { ok: true; hallazgo: Hallazgo }
+  | { ok: false; conflicto: ConflictoOdontograma; actual: HallazgosDiente };
+
+/**
+ * `aplicarCambioOdontograma` dentro de un SAVEPOINT: si choca con lo guardado
+ * (`odontograma_conflicto`), deshace el SAVEPOINT, lee los vigentes del diente con `hallazgosDiente`
+ * (la transacción sigue usable) y devuelve `{ ok: false, conflicto, actual }`: la API responde 409
+ * `errorConflictoOdontogramaSchema` con `actual` (y `detalles: [{ campo: conflicto.campo, … }]`).
+ * Cualquier otro error se relanza (400/403/404).
+ */
+export async function intentarCambioOdontograma(
+  tx: TransaccionConecta,
+  pacienteId: string,
+  cambio: DatosCambioOdontograma,
+): Promise<IntentoCambioOdontograma> {
+  try {
+    const resultado = await tx.transaction((sp) =>
+      aplicarCambioOdontograma(sp, pacienteId, cambio),
+    );
+    return { ok: true, resultado };
+  } catch (error) {
+    const conflicto = conflictoOdontograma(error);
+    if (!conflicto) throw error;
+    return { ok: false, conflicto, actual: await hallazgosDiente(tx, pacienteId, cambio.fdi) };
+  }
+}
+
+/**
+ * `app.cambiar_estado_hallazgo(hallazgo, estado)` (`ficha_clinica:editar` y `ver`): estado de
+ * tratamiento de un hallazgo vigente. `realizado` guarda quién y cuándo; `por_realizar` los limpia;
+ * el mismo estado no cambia nada. Devuelve el `Hallazgo`.
+ * Errores: ficha_clinica_sin_permiso (42501), hallazgo_no_encontrado (P0002), hallazgo_estado,
+ * hallazgo_sin_estado (22023, column estado: «ausente» no tiene estado), odontograma_conflicto
+ * (40001, column estado: ya no está vigente; `detail` con paciente y diente: usá
+ * `intentarCambioEstadoHallazgo` para tener `actual`).
+ */
+export async function cambiarEstadoHallazgo(
+  tx: TransaccionConecta,
+  hallazgoId: string,
+  estado: EstadoHallazgo,
+): Promise<Hallazgo> {
+  const { rows } = await tx.execute<{ hallazgo: Hallazgo }>(
+    sql`select app.cambiar_estado_hallazgo(${hallazgoId}::uuid, ${estado}::text) as hallazgo`,
+  );
+  return primera(rows, 'app.cambiar_estado_hallazgo').hallazgo;
+}
+
+/**
+ * `cambiarEstadoHallazgo` dentro de un SAVEPOINT: si el hallazgo ya no está vigente
+ * (`odontograma_conflicto`), deshace el SAVEPOINT y lee los vigentes de su diente (paciente y fdi
+ * salen del `detail` del error): `{ ok: false, conflicto, actual }` para el 409 con `actual`.
+ * Cualquier otro error se relanza.
+ */
+export async function intentarCambioEstadoHallazgo(
+  tx: TransaccionConecta,
+  hallazgoId: string,
+  estado: EstadoHallazgo,
+): Promise<IntentoCambioEstado> {
+  try {
+    const hallazgo = await tx.transaction((sp) => cambiarEstadoHallazgo(sp, hallazgoId, estado));
+    return { ok: true, hallazgo };
+  } catch (error) {
+    const conflicto = conflictoOdontograma(error);
+    if (!conflicto?.pacienteId || conflicto.fdi === null) throw error;
+    return {
+      ok: false,
+      conflicto,
+      actual: await hallazgosDiente(tx, conflicto.pacienteId, conflicto.fdi),
+    };
+  }
+}
+
+/**
+ * `app.historial_de_diente(paciente, fdi)` (`ficha_clinica:ver`): las entradas del diente, de la más
+ * nueva a la más vieja (fecha clínica, después registro), también las anuladas
+ * (`historialDienteSchema`). Errores: ficha_clinica_sin_permiso (42501), paciente_no_encontrado
+ * (P0002), odontograma_fdi_invalido (22023, column fdi).
+ */
+export async function historialDiente(
+  tx: TransaccionConecta,
+  pacienteId: string,
+  fdi: number,
+): Promise<HistorialDiente> {
+  const { rows } = await tx.execute<{ historial: HistorialDiente }>(
+    sql`select app.historial_de_diente(${pacienteId}::uuid, ${fdi}::integer) as historial`,
+  );
+  return primera(rows, 'app.historial_de_diente').historial;
+}
+
+/**
+ * `app.agregar_entrada_historial(...)` (`ficha_clinica:crear` y `ver`): agrega una entrada al
+ * historial del diente. Textos recortados ('' = null), al menos uno; `fecha` null = hoy en la zona de
+ * la clínica (nunca futura); sin `profesionalId`, el profesional activo del usuario del contexto (si
+ * lo tiene). Devuelve la entrada (`entradaHistorialDienteSchema`).
+ * Errores: ficha_clinica_sin_permiso (42501), paciente_no_encontrado (P0002),
+ * odontograma_fdi_invalido, odontograma_paciente_inactivo, historial_vacio, historial_diagnostico,
+ * historial_tratamiento, historial_nota, historial_fecha_futura, historial_fecha_invalida,
+ * historial_profesional_invalido, historial_turno_invalido (22023, con su `column`).
+ */
+export async function agregarEntradaHistorial(
+  tx: TransaccionConecta,
+  pacienteId: string,
+  fdi: number,
+  entrada: Partial<CrearEntradaHistorial>,
+): Promise<EntradaHistorialDiente> {
+  const { rows } = await tx.execute<{ entrada: EntradaHistorialDiente }>(sql`
+    select app.agregar_entrada_historial(
+      ${pacienteId}::uuid, ${fdi}::integer, ${entrada.fecha ?? null}::date,
+      ${entrada.diagnostico ?? null}::text, ${entrada.tratamiento ?? null}::text,
+      ${entrada.nota ?? null}::text, ${entrada.profesionalId ?? null}::uuid,
+      ${entrada.turnoId ?? null}::uuid) as entrada`);
+  return primera(rows, 'app.agregar_entrada_historial').entrada;
+}
+
+/**
+ * `app.anular_entrada_historial(entrada, motivo)` (`ficha_clinica:anular` y `ver`): anula una
+ * entrada, una sola vez, con motivo de 3 a 300. Devuelve la entrada anulada.
+ * Errores: ficha_clinica_sin_permiso (42501), historial_no_encontrado (P0002), historial_motivo
+ * (22023, column motivo), historial_ya_anulado (55000).
+ */
+export async function anularEntradaHistorial(
+  tx: TransaccionConecta,
+  entradaId: string,
+  motivo: string,
+): Promise<EntradaHistorialDiente> {
+  const { rows } = await tx.execute<{ entrada: EntradaHistorialDiente }>(
+    sql`select app.anular_entrada_historial(${entradaId}::uuid, ${motivo}::text) as entrada`,
+  );
+  return primera(rows, 'app.anular_entrada_historial').entrada;
+}
+
+/**
+ * `app.diagnosticos_odontograma()` (`ficha_clinica:ver`): los diagnósticos sugeridos activos de la
+ * clínica, en orden (`diagnosticosSchema`).
+ */
+export async function diagnosticos(tx: TransaccionConecta): Promise<Diagnosticos> {
+  const { rows } = await tx.execute<{ diagnosticos: Diagnosticos }>(
+    sql`select app.diagnosticos_odontograma() as diagnosticos`,
+  );
+  return primera(rows, 'app.diagnosticos_odontograma').diagnosticos;
 }

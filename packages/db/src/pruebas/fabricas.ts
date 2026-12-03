@@ -9,13 +9,17 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   ROLES_SISTEMA,
+  type Cara,
   type CategoriaArchivo,
+  type ClaseBlack,
+  type EstadoHallazgo,
   type EstadoSede,
   type EstadoTurno,
   type OrigenTurno,
   type RolSistema,
   type TasaIva,
   type TipoAlerta,
+  type TipoHallazgo,
   type TipoRelacion,
 } from '@conecta/shared';
 import type pg from 'pg';
@@ -966,4 +970,129 @@ export async function crearAgendaDePrueba(
     horarioIds,
     tramoIds,
   };
+}
+
+/**
+ * Inserta un hallazgo del odontograma DIRECTO en la tabla, como sesión del dueño de las tablas: NO
+ * pasa por `aplicarCambioOdontograma` (ni su bloqueo, ni el permiso), pero sí por las restricciones
+ * de la tabla (CHECK, clase de Black, únicos de vigentes, «ausente» excluyente, FK). Sirve para
+ * armar historia: `vigenteDesde`/`detectadoEn` en el pasado y filas ya cerradas (`vigenteHasta`).
+ * Por defecto: `por_realizar` (null para «ausente»), vigente desde ahora, detectado por el sistema
+ * (o por `usuarioId`, que tiene que existir). Para probar las reglas usá `aplicarCambioOdontograma`.
+ */
+export async function crearHallazgoDePrueba(
+  admin: pg.Pool,
+  opciones: {
+    clinicaId: string;
+    pacienteId: string;
+    fdi: number;
+    tipo: TipoHallazgo;
+    cara?: Cara | null;
+    claseBlack?: ClaseBlack | null;
+    gradoMovilidad?: number | null;
+    estado?: EstadoHallazgo | null;
+    nota?: string | null;
+    turnoId?: string | null;
+    vigenteDesde?: Date | string;
+    vigenteHasta?: Date | string | null;
+    usuarioId?: string;
+  },
+): Promise<{ hallazgoId: string }> {
+  return conContextoCliente(
+    admin,
+    { clinicaId: opciones.clinicaId, usuarioId: randomUUID() },
+    async (cliente) => {
+      await cliente.query("select set_config('app.usuario_id', $1, true)", [
+        opciones.usuarioId ?? '',
+      ]);
+      const desde = opciones.vigenteDesde
+        ? instante(opciones.vigenteDesde)
+        : new Date().toISOString();
+      const hasta = opciones.vigenteHasta ? instante(opciones.vigenteHasta) : null;
+      const estado =
+        opciones.estado !== undefined
+          ? opciones.estado
+          : opciones.tipo === 'ausente'
+            ? null
+            : 'por_realizar';
+      const { rows } = await cliente.query<{ id: string }>(
+        `insert into app.hallazgo_dental (clinica_id, paciente_id, fdi, tipo, cara, clase_black,
+                                          grado_movilidad, estado, nota, turno_id, detectado_en,
+                                          detectado_por, vigente_desde, vigente_hasta,
+                                          realizado_en, realizado_por)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, app.usuario_actual(), $11, $12,
+                 case when $8 = 'realizado' then $11::timestamptz end,
+                 case when $8 = 'realizado' then app.usuario_actual() end)
+         returning id`,
+        [
+          opciones.clinicaId,
+          opciones.pacienteId,
+          opciones.fdi,
+          opciones.tipo,
+          opciones.cara ?? null,
+          opciones.claseBlack ?? null,
+          opciones.gradoMovilidad ?? null,
+          estado,
+          opciones.nota ?? null,
+          opciones.turnoId ?? null,
+          desde,
+          hasta,
+        ],
+      );
+      const hallazgoId = rows[0]?.id;
+      if (!hallazgoId) throw new Error('No se pudo crear el hallazgo de prueba.');
+      return { hallazgoId };
+    },
+    SIN_VERIFICAR,
+  );
+}
+
+/**
+ * Inserta una entrada del historial de un diente DIRECTO en la tabla, como sesión del dueño (sin el
+ * permiso; sí con la fecha no futura y los CHECK). Por defecto: hoy en la zona de la clínica,
+ * diagnóstico «Caries», sin profesional, registrada por el sistema (o por `usuarioId`).
+ */
+export async function crearEntradaHistorialDePrueba(
+  admin: pg.Pool,
+  opciones: {
+    clinicaId: string;
+    pacienteId: string;
+    fdi: number;
+    /** `YYYY-MM-DD`. */
+    fecha?: string;
+    diagnostico?: string | null;
+    tratamiento?: string | null;
+    nota?: string | null;
+    profesionalId?: string | null;
+    usuarioId?: string;
+  },
+): Promise<{ entradaId: string }> {
+  return conContextoCliente(
+    admin,
+    { clinicaId: opciones.clinicaId, usuarioId: randomUUID() },
+    async (cliente) => {
+      await cliente.query("select set_config('app.usuario_id', $1, true)", [
+        opciones.usuarioId ?? '',
+      ]);
+      const { rows } = await cliente.query<{ id: string }>(
+        `insert into app.historial_diente (clinica_id, paciente_id, fdi, fecha, diagnostico,
+                                           tratamiento, nota, profesional_id)
+         values ($1, $2, $3, coalesce($4::date, app.hoy_clinica()), $5, $6, $7, $8) returning id`,
+        [
+          opciones.clinicaId,
+          opciones.pacienteId,
+          opciones.fdi,
+          opciones.fecha ?? null,
+          opciones.diagnostico === undefined ? 'Caries' : opciones.diagnostico,
+          opciones.tratamiento ?? null,
+          opciones.nota ?? null,
+          opciones.profesionalId ?? null,
+        ],
+      );
+      const entradaId = rows[0]?.id;
+      if (!entradaId) throw new Error('No se pudo crear la entrada de historial de prueba.');
+      return { entradaId };
+    },
+    SIN_VERIFICAR,
+  );
 }

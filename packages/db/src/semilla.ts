@@ -19,6 +19,13 @@
  * estados de cada uno queda completo. Ids fijos por fecha: correr la semilla de nuevo en la misma
  * semana no agrega nada, y la semana siguiente agrega solo lo que falta.
  *
+ * Desde el Sprint 6, el odontograma de Ana (adulto: caries de distintas clases, una realizada; la
+ * endodoncia y la corona del 46 realizadas, que reemplazaron a una caries que quedó cerrada; corona
+ * en el 14, extracción indicada en el 28, el 37 ausente) y el de Mateo (temporal: caries, una
+ * endodoncia por realizar, una extracción indicada y un sellante realizado), con entradas de
+ * historial en el 46 y el 16 de Ana y en el 84 de Mateo. Solo si el paciente todavía no tiene
+ * hallazgos (o entradas): no pisa lo que alguien haya marcado.
+ *
  * Es idempotente y completa: si la clínica no existe, la crea entera; si existe (también una creada
  * por una versión anterior de esta semilla, sin profesionales ni catálogo), agrega solo lo que falta,
  * con ids fijos y `ON CONFLICT DO NOTHING` (no duplica nada ni pisa lo que alguien haya cambiado).
@@ -85,6 +92,10 @@ export interface ResultadoSemilla {
     anamnesis: number;
     /** Turnos de la semana actual y la siguiente creados en esta corrida (Sprint 5). */
     turnos: number;
+    /** Hallazgos del odontograma (vigentes y cerrados) de Ana y Mateo (Sprint 6). */
+    hallazgos: number;
+    /** Entradas del historial de dientes de Ana y Mateo (Sprint 6). */
+    historial: number;
   };
 }
 
@@ -361,6 +372,8 @@ async function completar(
     relaciones: 0,
     anamnesis: 0,
     turnos: 0,
+    hallazgos: 0,
+    historial: 0,
   };
 
   // Membresía de la dueña: la del usuario dado; si no, la del primer dueño activo.
@@ -462,6 +475,10 @@ async function completar(
     agregados.anamnesis += await sembrarAnamnesis(cliente, anamnesis);
   }
   agregados.turnos += await sembrarTurnos(cliente);
+  for (const o of ODONTOGRAMAS) {
+    agregados.hallazgos += await sembrarHallazgos(cliente, o);
+    agregados.historial += await sembrarHistorial(cliente, o);
+  }
   return agregados;
 }
 
@@ -587,6 +604,131 @@ async function sembrarTurnos(cliente: pg.PoolClient): Promise<number> {
     }
   }
   return creados;
+}
+
+/** [fdi, tipo, cara, clase, grado, estado, días desde la detección, días desde el cierre (o null)] */
+type HallazgoDemo = [
+  number,
+  string,
+  string | null,
+  string | null,
+  number | null,
+  'por_realizar' | 'realizado' | null,
+  number,
+  number | null,
+];
+/** [fdi, días atrás, diagnóstico, tratamiento, nota] */
+type EntradaDemo = [number, number, string | null, string | null, string | null];
+
+interface OdontogramaDemo {
+  pacienteId: string;
+  hallazgos: HallazgoDemo[];
+  historial: EntradaDemo[];
+}
+
+/** Hallazgos de la maqueta (EJEMPLO de odontograma-3d) para Ana (adulto) y Mateo (temporal). */
+const ODONTOGRAMAS: OdontogramaDemo[] = [
+  {
+    pacienteId: DEMO.pacientes.ana,
+    hallazgos: [
+      [16, 'caries', 'O', 'I', null, 'por_realizar', 105, null],
+      [25, 'caries', 'D', 'II', null, 'por_realizar', 105, null],
+      [36, 'caries', 'O', 'I', null, 'por_realizar', 105, null],
+      [36, 'caries', 'V', 'V', null, 'realizado', 60, null],
+      [11, 'caries', 'M', 'III', null, 'por_realizar', 60, null],
+      [22, 'caries', 'D', 'IV', null, 'por_realizar', 60, null],
+      // La caries del 46 terminó en endodoncia y corona: quedó cerrada.
+      [46, 'caries', 'O', 'I', null, 'por_realizar', 105, 91],
+      [46, 'endodoncia', null, null, null, 'realizado', 91, null],
+      [46, 'corona', null, null, null, 'realizado', 49, null],
+      [14, 'corona', null, null, null, 'realizado', 105, null],
+      [28, 'extraccion_indicada', null, null, null, 'por_realizar', 105, null],
+      [31, 'movilidad', null, null, 2, 'por_realizar', 60, null],
+      [37, 'ausente', null, null, null, null, 105, null],
+    ],
+    historial: [
+      [
+        16,
+        105,
+        'Caries oclusal (clase I)',
+        'Restauración con resina',
+        'Refiere sensibilidad al frío.',
+      ],
+      [46, 105, 'Caries oclusal profunda', 'Control y radiografía periapical', null],
+      [46, 91, 'Pulpitis irreversible', 'Endodoncia', 'Quedó pendiente la corona.'],
+      [46, 49, null, 'Corona', 'Control a los 6 meses.'],
+    ],
+  },
+  {
+    pacienteId: DEMO.pacientes.mateo,
+    hallazgos: [
+      [55, 'caries', 'O', 'I', null, 'por_realizar', 80, null],
+      [64, 'caries', 'M', 'II', null, 'por_realizar', 80, null],
+      [84, 'endodoncia', null, null, null, 'por_realizar', 80, null],
+      [52, 'extraccion_indicada', null, null, null, 'por_realizar', 80, null],
+      [75, 'sellante', null, null, null, 'realizado', 80, null],
+    ],
+    historial: [[84, 80, 'Pulpitis irreversible', 'Endodoncia', 'Niño colaborador.']],
+  },
+];
+
+/**
+ * Hallazgos de la demostración, si el paciente existe, está activo y no tiene ninguno (vigente o
+ * cerrado). Directo en la tabla, como alta del sistema (detectado por NULL), con fechas pasadas.
+ * Devuelve cuántos creó.
+ */
+async function sembrarHallazgos(cliente: pg.PoolClient, o: OdontogramaDemo): Promise<number> {
+  const listo = await cliente.query<{ ok: boolean }>(
+    `select exists (select 1 from app.paciente where id = $1 and activo)
+        and not exists (select 1 from app.hallazgo_dental where clinica_id = $2 and paciente_id = $1) as ok`,
+    [o.pacienteId, DEMO.clinicaId],
+  );
+  if (!listo.rows[0]?.ok) return 0;
+  for (const [fdi, tipo, cara, clase, grado, estado, desde, hasta] of o.hallazgos) {
+    await cliente.query(
+      `insert into app.hallazgo_dental (clinica_id, paciente_id, fdi, tipo, cara, clase_black,
+                                        grado_movilidad, estado, detectado_en, vigente_desde,
+                                        vigente_hasta, realizado_en)
+       select $1, $2, $3, $4, $5, $6, $7, $8::text, d, d,
+              now() - make_interval(days => $10::int),
+              case when $8::text = 'realizado' then d end
+       from (select now() - make_interval(days => $9::int) as d) x`,
+      [DEMO.clinicaId, o.pacienteId, fdi, tipo, cara, clase, grado, estado, desde, hasta],
+    );
+  }
+  return o.hallazgos.length;
+}
+
+/**
+ * Historial de la demostración, si el paciente existe, está activo y no tiene ninguna entrada. Con
+ * la Dra. Acosta como profesional (si existe). Devuelve cuántas creó.
+ */
+async function sembrarHistorial(cliente: pg.PoolClient, o: OdontogramaDemo): Promise<number> {
+  const listo = await cliente.query<{ ok: boolean }>(
+    `select exists (select 1 from app.paciente where id = $1 and activo)
+        and not exists (select 1 from app.historial_diente where clinica_id = $2 and paciente_id = $1) as ok`,
+    [o.pacienteId, DEMO.clinicaId],
+  );
+  if (!listo.rows[0]?.ok) return 0;
+  for (const [fdi, dias, diagnostico, tratamiento, nota] of o.historial) {
+    await cliente.query(
+      `insert into app.historial_diente (clinica_id, paciente_id, fdi, fecha, diagnostico,
+                                         tratamiento, nota, profesional_id)
+       values ($1, $2, $3, app.hoy_clinica() - $4::int, $5, $6, $7,
+               (select p.id from app.profesional p where p.clinica_id = $1 and p.id = $8))`,
+      [
+        DEMO.clinicaId,
+        o.pacienteId,
+        fdi,
+        dias,
+        diagnostico,
+        tratamiento,
+        nota,
+        DEMO.profesionales.acosta,
+      ],
+    );
+  }
+  return o.historial.length;
 }
 
 interface AnamnesisDemo {
