@@ -13,3 +13,5 @@ export * from './documentos.js';
 export * from './contrato/pacientes.js';
 export * from './contrato/anamnesis.js';
 export * from './contrato/agenda.js';
+export * from './odontograma.js';
+export * from './contrato/odontograma.js';

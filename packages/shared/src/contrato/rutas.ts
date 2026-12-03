@@ -92,6 +92,15 @@ export const RUTAS_API = [
   'PATCH /turnos/:id agenda:editar',
   'POST /turnos/:id/estado agenda:editar',
   'POST /turnos/:id/cancelar agenda:anular',
+
+  // Sprint 6 · odontograma (contrato/odontograma.ts)
+  'GET /pacientes/:id/odontograma ficha_clinica:ver',
+  'POST /pacientes/:id/odontograma/cambios ficha_clinica:editar',
+  'PATCH /hallazgos/:id/estado ficha_clinica:editar',
+  'GET /pacientes/:id/dientes/:fdi/historial ficha_clinica:ver',
+  'POST /pacientes/:id/dientes/:fdi/historial ficha_clinica:crear',
+  'POST /historial-diente/:id/anular ficha_clinica:anular',
+  'GET /odontograma/diagnosticos ficha_clinica:ver',
 ] as const;
 export type RutaApi = (typeof RUTAS_API)[number];
 
