@@ -74,6 +74,8 @@ export const claves = {
   avisoApi: 'aviso-api',
   /** Tablet en modo paciente (localStorage, para todas las pestañas): ver `modoPaciente.ts`. */
   modoPaciente: 'modo-paciente',
+  /** Calidad del odontograma 3D en este equipo («alta» o «simple»). Nada clínico. */
+  calidad3d: 'odontograma.calidad',
 } as const;
 
 /** Clave completa (con prefijo) para comparar en el evento `storage`. */

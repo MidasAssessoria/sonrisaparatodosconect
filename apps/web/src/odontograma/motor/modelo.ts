@@ -1,16 +1,18 @@
 /**
  * Modelo del odontograma: numeración FDI, anatomía (medidas), catálogo de marcas y normalizador.
- * Lógica pura (sin three.js ni DOM): se prueba en Node.
+ * Lógica pura (sin three.js ni DOM): se prueba en Node. La usan también el resumen 2D y la capa de
+ * traducción, así que no puede importar nada de three.
  *
  * Portado de `referencia/maqueta/codigo/app.js`: `CARA`, `LETRAS`, `MS`, `nombreCara`, `DIM`,
  * `NOMBRE_A`, `NOMBRE_N`, `info`, `orden`, `MARC`, `PATO`, `MKS`, `conEstado`, `normM`, `canon`.
+ *
+ * Dentición, caras, clases de Black, estados y tipos de hallazgo son los del contrato
+ * (`@conecta/shared`): la maqueta y la prueba técnica decían «pediátrico»; el contrato, `temporal`.
  */
+import type { Cara, ClaseBlack, Denticion, EstadoHallazgo, TipoHallazgo } from '@conecta/shared';
 
-export type Denticion = 'adulto' | 'pediatrico';
-export type Cara = 'O' | 'M' | 'D' | 'V' | 'L';
-export type ClaseBlack = 'I' | 'II' | 'III' | 'IV' | 'V';
+export type { Cara, ClaseBlack, Denticion, EstadoHallazgo, TipoHallazgo };
 export type ClaseElegida = 'auto' | ClaseBlack;
-export type EstadoHallazgo = 'por_realizar' | 'realizado';
 
 /** Marcadores que la maqueta guarda en `m.mk` (todo lo que no es caries, extracción ni periodontal). */
 export type Marcador =
@@ -46,23 +48,6 @@ export interface MarcaDiente {
 
 /** fdi (como texto: «11», «85») → marcas. Un diente sin marcas no figura. */
 export type EstadoOdontograma = Record<string, MarcaDiente>;
-
-/** Los 14 tipos de hallazgo del doc 12 (`hallazgo_dental.tipo`). */
-export type TipoHallazgo =
-  | 'caries'
-  | 'extraccion_indicada'
-  | 'periodontal'
-  | 'corona'
-  | 'implante'
-  | 'endodoncia'
-  | 'ausente'
-  | 'protesis'
-  | 'sellante'
-  | 'lesion_periapical'
-  | 'fractura'
-  | 'reabsorcion'
-  | 'movilidad'
-  | 'fistula';
 
 /** Herramienta activa: un tipo de hallazgo o «sano» (quita todo lo del diente). */
 export type Herramienta = TipoHallazgo | 'sano';
@@ -329,7 +314,7 @@ export function esFdiValido(fdi: number | string): boolean {
 }
 
 export function denticionDe(fdi: number): Denticion {
-  return Math.floor(fdi / 10) >= 5 ? 'pediatrico' : 'adulto';
+  return Math.floor(fdi / 10) >= 5 ? 'temporal' : 'adulto';
 }
 
 export function info(fdi: number): InfoDiente {
@@ -396,7 +381,7 @@ export function orden(nino: boolean): { sup: number[]; inf: number[] } {
 }
 
 export function fdisDe(denticion: Denticion): number[] {
-  const o = orden(denticion === 'pediatrico');
+  const o = orden(denticion === 'temporal');
   return [...o.sup, ...o.inf];
 }
 

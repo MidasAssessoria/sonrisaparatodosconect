@@ -1,4 +1,8 @@
 import {
+  anularEntradaHistorialSchema,
+  cambiarEstadoHallazgoSchema,
+  cambioOdontogramaSchema,
+  crearEntradaHistorialSchema,
   aceptarInvitacionSchema,
   cambiarEstadoTurnoSchema,
   consultaAgendaSchema,
@@ -128,6 +132,14 @@ export const ENTRADA_POR_RUTA: Record<string, EntradaRuta> = {
   'PATCH /turnos/:id': editarTurnoSchema,
   'POST /turnos/:id/estado': cambiarEstadoTurnoSchema,
   'POST /turnos/:id/cancelar': cancelarTurnoSchema,
+
+  'GET /pacientes/:id/odontograma': null,
+  'POST /pacientes/:id/odontograma/cambios': cambioOdontogramaSchema,
+  'PATCH /hallazgos/:id/estado': cambiarEstadoHallazgoSchema,
+  'GET /pacientes/:id/dientes/:fdi/historial': null,
+  'POST /pacientes/:id/dientes/:fdi/historial': crearEntradaHistorialSchema,
+  'POST /historial-diente/:id/anular': anularEntradaHistorialSchema,
+  'GET /odontograma/diagnosticos': null,
 };
 
 /**

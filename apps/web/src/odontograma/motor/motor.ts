@@ -15,6 +15,9 @@
  * - `dispose()` deja todo limpio: corta el bucle de dibujo, desconecta el `ResizeObserver`, quita
  *   los manejadores, libera geometrías, materiales, texturas y mapas de sombra, y suelta el
  *   contexto WebGL (`forceContextLoss`), que el navegador limita a unos 16 por página.
+ * - Calidad «simple» para tablets y celulares (doc 12 regla 12, riesgo R2): misma geometría y
+ *   mismos materiales, pero sin antialias ni sombras y con menos píxeles por punto de pantalla.
+ *   Es lo que más pesa en una GPU de gama media (el costo del cuadro crece con los píxeles).
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -46,6 +49,8 @@ import {
 import type { Toque } from './reglas.js';
 
 export type Vista = 'completo' | 'vestibular' | 'lingual' | 'oclusal';
+/** «alta»: la de la maqueta. «simple»: sin antialias ni sombras y con densidad de píxeles baja. */
+export type Calidad = 'alta' | 'simple';
 const INTERNA: Record<Vista, ClaveVista> = {
   completo: 'completo',
   vestibular: 'vest',
@@ -59,6 +64,8 @@ export interface OpcionesMotor {
   estado: EstadoOdontograma;
   herramienta: Herramienta;
   soloLectura: boolean;
+  /** Se fija al crear el motor (el antialias no se puede cambiar después): otra calidad, otro motor. */
+  calidad?: Calidad;
   /** Rótulos SUPERIOR / INFERIOR / DERECHA / IZQUIERDA dentro de la escena (siguen a la cámara). */
   rotulosLado: boolean;
   /** Toque corto sobre un diente (modo edición). */
@@ -70,6 +77,9 @@ export interface OpcionesMotor {
 }
 
 export interface Metricas {
+  calidad: Calidad;
+  /** Píxeles del lienzo por punto de pantalla. */
+  pixelRatio: number;
   /** Cuadros dibujados desde que se creó el motor. */
   cuadros: number;
   geometrias: number;
@@ -155,13 +165,14 @@ export class MotorOdontograma {
     this.op = op;
     this.vista = INTERNA[op.vista];
     const movil = Math.min(window.innerWidth, window.innerHeight) < 700;
+    const simple = op.calidad === 'simple';
 
-    const r = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    r.setPixelRatio(Math.min(window.devicePixelRatio * (movil ? 1.15 : 1.5), movil ? 2.6 : 3));
+    const r = new THREE.WebGLRenderer({ antialias: !simple, alpha: true });
+    r.setPixelRatio(densidadPixeles(window.devicePixelRatio || 1, movil, simple));
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.12;
     r.outputColorSpace = THREE.SRGBColorSpace;
-    r.shadowMap.enabled = true;
+    r.shadowMap.enabled = !simple;
     r.shadowMap.type = THREE.VSMShadowMap; // sombras suaves; se actualizan solo cuando algo se mueve
     r.shadowMap.autoUpdate = false;
     this.renderer = r;
@@ -191,7 +202,7 @@ export class MotorOdontograma {
     luz.position.set(-55, 85, 195);
     luz.target.position.set(0, 0, -10);
     this.rig.add(luz, luz.target);
-    luz.castShadow = true;
+    luz.castShadow = !simple;
     luz.shadow.mapSize.set(movil ? 1024 : 2048, movil ? 1024 : 2048);
     luz.shadow.radius = 6;
     luz.shadow.blurSamples = 14;
@@ -308,6 +319,15 @@ export class MotorOdontograma {
     this.op = { ...this.op, ...c };
   }
 
+  /** Marca el número de un diente (el elegido desde una lista, fuera del visor). */
+  setSeleccion(fdi: number | null): void {
+    if (this.destruido || fdi === this.selFdi) return;
+    this.selFdi = fdi;
+    for (const r of this.rotulos)
+      if (r.f !== undefined) r.obj.element.classList.toggle('is-sel', r.f === fdi);
+    this.sucio = true;
+  }
+
   /** Vuelve a encuadrar la vista actual (botón «Centrar»). */
   centrar(): void {
     if (this.destruido) return;
@@ -410,6 +430,8 @@ export class MotorOdontograma {
   metricas(): Metricas {
     const inf = this.renderer.info;
     return {
+      calidad: this.op.calidad ?? 'alta',
+      pixelRatio: this.renderer.getPixelRatio(),
       cuadros: this.cuadros,
       geometrias: inf.memory.geometries,
       texturas: inf.memory.textures,
@@ -472,7 +494,7 @@ export class MotorOdontograma {
     const w = this.cont.clientWidth,
       h = this.cont.clientHeight;
     return disposiciones(
-      this.op.denticion === 'pediatrico',
+      this.op.denticion === 'temporal',
       w > 0 && w <= 760,
       w / Math.max(1, h) > 1.25,
     );
@@ -481,7 +503,7 @@ export class MotorOdontograma {
   private construir(): void {
     const t = performance.now();
     this.vaciarDientes();
-    const nino = this.op.denticion === 'pediatrico';
+    const nino = this.op.denticion === 'temporal';
     const D = (this.disp = this.nuevaDisposicion());
     const v = this.vista,
       comp = v === 'completo';
@@ -895,6 +917,16 @@ interface AnimCam {
   s0?: THREE.Spherical;
   s1?: THREE.Spherical;
   dt?: number;
+}
+
+/**
+ * Píxeles del lienzo por punto de pantalla. «alta» es la de la maqueta (hasta 3 en escritorio y
+ * 2,6 en el celular, más que la pantalla para suavizar bordes). «simple» no pasa de 1,25: en una
+ * tablet de 1280 × 800 con densidad 2 son 1,6 millones de píxeles por cuadro en vez de 5,4.
+ */
+export function densidadPixeles(dpr: number, movil: boolean, simple: boolean): number {
+  if (simple) return Math.min(dpr, 1.25);
+  return Math.min(dpr * (movil ? 1.15 : 1.5), movil ? 2.6 : 3);
 }
 
 function rotulo(txt: string, clase: string): CSS2DObject {

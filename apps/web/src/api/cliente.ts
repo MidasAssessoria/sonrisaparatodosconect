@@ -1,4 +1,21 @@
 import {
+  diagnosticosSchema,
+  entradaHistorialDienteSchema,
+  errorConflictoOdontogramaSchema,
+  hallazgoSchema,
+  hallazgosDienteSchema,
+  historialDienteSchema,
+  odontogramaSchema,
+  type AnularEntradaHistorial,
+  type CambiarEstadoHallazgo,
+  type CambioOdontograma,
+  type CrearEntradaHistorial,
+  type Diagnosticos,
+  type EntradaHistorialDiente,
+  type Hallazgo,
+  type HallazgosDiente,
+  type HistorialDiente,
+  type Odontograma,
   agendaConfigSchema,
   agendaSchema,
   disponibilidadSchema,
@@ -93,6 +110,7 @@ import { z } from 'zod';
 import {
   ErrorCiDuplicada,
   ErrorConecta,
+  ErrorConflictoOdontograma,
   ErrorPacienteOcupado,
   TEXTO_DEMASIADOS_PEDIDOS,
   TEXTO_SERVICIO_NO_DISPONIBLE,
@@ -238,6 +256,17 @@ function errorPacienteOcupado(estado: number, cuerpo: unknown): ErrorConecta | u
     conExistente.success ? conExistente.data.existente : null,
     detalles,
   );
+}
+
+/**
+ * 409 de un cambio del odontograma con los hallazgos vigentes del diente (`actual`) →
+ * `ErrorConflictoOdontograma`. Un 409 sin `actual` queda como conflicto común.
+ */
+function errorConflictoOdontograma(estado: number, cuerpo: unknown): ErrorConecta | undefined {
+  if (estado !== 409) return undefined;
+  const r = errorConflictoOdontogramaSchema.safeParse(cuerpo);
+  if (!r.success) return undefined;
+  return new ErrorConflictoOdontograma(r.data.mensaje, r.data.actual, r.data.detalles ?? []);
 }
 
 /** Parámetros de una consulta, sin los vacíos. */
@@ -826,6 +855,72 @@ export function crearClienteApi(opciones: OpcionesClienteApi) {
           cuerpo: baja,
           esquema: turnoDetalleSchema,
         }),
+    },
+    /**
+     * Odontograma (contrato/odontograma.ts). Lo vigente son hallazgos con id; un toque se guarda
+     * con un solo pedido atómico por diente (cerrar unos, abrir otros). Abrir el odontograma de un
+     * paciente queda en auditoría como `ver`.
+     */
+    odontograma: {
+      obtener: (pid: string): Promise<Odontograma> =>
+        pedir({
+          metodo: 'GET',
+          ruta: `/pacientes/${seg(pid)}/odontograma`,
+          esquema: odontogramaSchema,
+        }),
+      /**
+       * Responde los hallazgos vigentes del diente. 409 con `actual` (otra persona marcó en el
+       * medio) → `ErrorConflictoOdontograma`.
+       */
+      cambiar: (pid: string, cambio: CambioOdontograma): Promise<HallazgosDiente> =>
+        pedir({
+          metodo: 'POST',
+          ruta: `/pacientes/${seg(pid)}/odontograma/cambios`,
+          cuerpo: cambio,
+          esquema: hallazgosDienteSchema,
+          errorPropio: errorConflictoOdontograma,
+        }),
+      /** Por realizar ↔ realizado de un hallazgo vigente (no «ausente»). Responde el hallazgo. */
+      cambiarEstado: (hallazgoId: string, datos: CambiarEstadoHallazgo): Promise<Hallazgo> =>
+        pedir({
+          metodo: 'PATCH',
+          ruta: `/hallazgos/${seg(hallazgoId)}/estado`,
+          cuerpo: datos,
+          esquema: hallazgoSchema,
+        }),
+      /** Entradas del diente, de la más nueva a la más vieja (las anuladas también). */
+      historial: (pid: string, fdi: number): Promise<HistorialDiente> =>
+        pedir({
+          metodo: 'GET',
+          ruta: `/pacientes/${seg(pid)}/dientes/${seg(String(fdi))}/historial`,
+          esquema: historialDienteSchema,
+        }),
+      /** 201 con la entrada. Al menos diagnóstico, tratamiento o nota. */
+      agregarHistorial: (
+        pid: string,
+        fdi: number,
+        datos: CrearEntradaHistorial,
+      ): Promise<EntradaHistorialDiente> =>
+        pedir({
+          metodo: 'POST',
+          ruta: `/pacientes/${seg(pid)}/dientes/${seg(String(fdi))}/historial`,
+          cuerpo: datos,
+          esquema: entradaHistorialDienteSchema,
+        }),
+      /** No se borra: queda anulada con el motivo. Responde la entrada anulada. */
+      anularHistorial: (
+        entradaId: string,
+        datos: AnularEntradaHistorial,
+      ): Promise<EntradaHistorialDiente> =>
+        pedir({
+          metodo: 'POST',
+          ruta: `/historial-diente/${seg(entradaId)}/anular`,
+          cuerpo: datos,
+          esquema: entradaHistorialDienteSchema,
+        }),
+      /** Sugerencias para el diagnóstico del historial (catálogo de la clínica). */
+      diagnosticos: (): Promise<Diagnosticos> =>
+        pedir({ metodo: 'GET', ruta: '/odontograma/diagnosticos', esquema: diagnosticosSchema }),
     },
     /** Buscador global: hasta 6 pacientes activos. Con menos de 2 caracteres no hace falta pedir. */
     buscar: (q: string): Promise<PacienteResumen[]> =>

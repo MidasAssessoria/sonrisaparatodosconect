@@ -1,31 +1,34 @@
 /**
- * Página de prueba técnica del odontograma 3D (riesgo R2 del plan). Datos ficticios en memoria:
- * nada se guarda. Muestra el componente controlado, los eventos que emite, el estado resultante y
- * las mediciones (primer cuadro, cuadros por segundo al girar, montajes repetidos).
+ * Banco de medición del odontograma 3D (riesgo R2), solo para desarrollo: no tiene ruta en la app
+ * ni entra en `vite build`. Se abre sin sesión ni API (`banco-odontograma.html`), así se puede
+ * medir en una tablet de la red local sin cargar pacientes. Datos ficticios en memoria: nada se
+ * guarda. Muestra el componente, los eventos que emite, el estado resultante y las mediciones
+ * (primer cuadro, costo por cuadro, cuadros por segundo al girar, montajes repetidos) en las dos
+ * calidades. En el producto, la misma medición está en la pantalla del paciente con `?medir=1`.
  */
 import { useCallback, useRef, useState, type ReactElement } from 'react';
+import { Boton, EncabezadoPagina, LeyendaOdontograma, MarcoVisor3D, PieMaqueta } from '@conecta/ui';
+import { EJEMPLO_ADULTO, EJEMPLO_TEMPORAL } from './datosEjemplo.js';
 import {
-  Boton,
-  EncabezadoPagina,
-  LeyendaOdontograma,
-  MarcoVisor3D,
-  PieMaqueta,
-  type Denticion,
-} from '@conecta/ui';
-import { EJEMPLO_ADULTO, EJEMPLO_PEDIATRICO } from './datosEjemplo.js';
-import { Odontograma3D, type ControlOdontograma, type Vista } from './odontograma/Odontograma3D.js';
+  Odontograma3D,
+  type Calidad,
+  type ControlOdontograma,
+  type Vista,
+} from '../motor/Odontograma3D.js';
 import {
   CATALOGO,
   CLASES,
   HERRAMIENTAS,
   info,
   type ClaseElegida,
+  type Denticion,
   type EstadoHallazgo,
   type EstadoOdontograma,
   type Herramienta,
-} from './odontograma/modelo.js';
-import type { CambioOdontograma } from './odontograma/reglas.js';
-import './prueba.css';
+} from '../motor/modelo.js';
+import type { CambioOdontograma } from '../motor/reglas.js';
+import { calidadSugerida } from '../motor/soporte.js';
+import './banco.css';
 
 const VISTAS: { id: Vista; texto: string }[] = [
   { id: 'completo', texto: 'Completo' },
@@ -119,12 +122,18 @@ function aplicarEvento(e: EstadoOdontograma, ev: CambioOdontograma): EstadoOdont
   return n;
 }
 
-export function PruebaOdontograma(): ReactElement {
+/** MarcoVisor3D (design system) todavía dice «pediátrico». */
+const aMarco = (d: Denticion) => (d === 'temporal' ? 'pediatrico' : 'adulto');
+const deMarco = (d: 'adulto' | 'pediatrico'): Denticion =>
+  d === 'pediatrico' ? 'temporal' : 'adulto';
+
+export function BancoOdontograma(): ReactElement {
   const [denticion, setDenticion] = useState<Denticion>('adulto');
   const [estados, setEstados] = useState<Record<Denticion, EstadoOdontograma>>({
     adulto: EJEMPLO_ADULTO,
-    pediatrico: EJEMPLO_PEDIATRICO,
+    temporal: EJEMPLO_TEMPORAL,
   });
+  const [calidad, setCalidad] = useState<Calidad>(calidadSugerida);
   const [herramienta, setHerramienta] = useState<Herramienta>('caries');
   const [estadoNuevo, setEstadoNuevo] = useState<EstadoHallazgo>('por_realizar');
   const [clase, setClase] = useState<ClaseElegida>('auto');
@@ -162,7 +171,7 @@ export function PruebaOdontograma(): ReactElement {
     setMedicion(
       `${r.fps} cuadros/s al girar (${r.cuadros} cuadros; medio ${r.msMedio} ms, peor ${r.msPeor} ms) · ` +
         `costo por cuadro ${k.msPorCuadro} ms (hasta ${k.fpsPosible} cuadros/s) · ` +
-        `${m.llamadas} llamadas de dibujo, ${m.triangulos.toLocaleString('es-PY')} triángulos, ` +
+        `calidad ${m.calidad} (densidad ${m.pixelRatio}) · ${m.llamadas} llamadas de dibujo, ${m.triangulos.toLocaleString('es-PY')} triángulos, ` +
         `${m.geometrias} geometrías, ${m.texturas} texturas, ${m.programas} programas · armado ${Math.round(m.msConstruccion)} ms`,
     );
     setMidiendo(false);
@@ -204,7 +213,7 @@ export function PruebaOdontograma(): ReactElement {
 
   return (
     <div className="pod">
-      <EncabezadoPagina titulo="Odontograma 3D · prueba técnica" />
+      <EncabezadoPagina titulo="Odontograma 3D · banco de medición" />
       <p className="pod__intro">
         Paciente de ejemplo: {denticion === 'adulto' ? 'Ana Giménez (34)' : 'Mateo Giménez (7)'}.
         Los cambios quedan solo en esta página.
@@ -212,8 +221,8 @@ export function PruebaOdontograma(): ReactElement {
       <div className="pod__rejilla">
         <div className="pod__principal">
           <MarcoVisor3D
-            denticion={denticion}
-            onDenticion={otraDenticion}
+            denticion={aMarco(denticion)}
+            onDenticion={(d) => otraDenticion(deMarco(d))}
             titulo="Odontograma"
             ayuda={
               herramienta === 'caries'
@@ -229,6 +238,7 @@ export function PruebaOdontograma(): ReactElement {
               estadoNuevo={estadoNuevo}
               claseCaries={clase}
               vista={vista}
+              calidad={calidad}
               onCambio={alCambio}
               onRechazo={(m) => setAviso(m)}
               onElegirDiente={(f) => setElegido(f)}
@@ -248,6 +258,15 @@ export function PruebaOdontograma(): ReactElement {
               opciones={ESTADOS}
               valor={estadoNuevo}
               alCambiar={setEstadoNuevo}
+            />
+            <Segmento
+              etiqueta="Calidad"
+              opciones={[
+                { id: 'simple', texto: 'Rápida' },
+                { id: 'alta', texto: 'Alta' },
+              ]}
+              valor={calidad}
+              alCambiar={setCalidad}
             />
             <Boton onClick={() => control.current?.centrar()}>Centrar</Boton>
           </div>
@@ -375,8 +394,8 @@ export function PruebaOdontograma(): ReactElement {
         </div>
         {segunda ? (
           <MarcoVisor3D
-            denticion={denticion}
-            onDenticion={otraDenticion}
+            denticion={aMarco(denticion)}
+            onDenticion={(d) => otraDenticion(deMarco(d))}
             titulo="Solo lectura (mismo estado)"
             ayuda="Tocá un diente para elegirlo; no se marca nada."
           >

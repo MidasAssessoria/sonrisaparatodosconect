@@ -68,15 +68,12 @@ const Cuestionario = lazy(() =>
 const Tratamientos = lazy(() =>
   import('./paginas/catalogos/Tratamientos.js').then((m) => ({ default: m.Tratamientos })),
 );
-/*
- * Prueba técnica del odontograma 3D: solo en desarrollo. Es un experimento con datos de ejemplo,
- * no una pantalla del producto, así que no existe en producción para nadie (tampoco para un
- * dueño). Con `import.meta.env.DEV` falso en el build, Vite descarta este `import()` y three.js
- * ni siquiera viaja en el bundle de producción.
- */
-const PruebaOdontograma = import.meta.env.DEV
-  ? lazy(() => import('./experimentos/index.js').then((m) => ({ default: m.PruebaOdontograma })))
-  : null;
+/* Odontograma 3D del paciente: three.js baja recién al abrir esta pantalla. */
+const PantallaOdontograma3D = lazy(() =>
+  import('./odontograma/PantallaOdontograma3D.js').then((m) => ({
+    default: m.PantallaOdontograma3D,
+  })),
+);
 const Seguridad = lazy(() =>
   import('./paginas/Seguridad.js').then((m) => ({ default: m.Seguridad })),
 );
@@ -224,6 +221,17 @@ export function Rutas() {
                     </RutaModulo>
                   }
                 />
+                {/* Antes que la ficha: «odontograma/3d» no es una pestaña. Exige ver la ficha clínica. */}
+                <Route
+                  path="/pacientes/:id/odontograma/3d"
+                  element={
+                    <RutaModulo modulo="pacientes">
+                      <RutaModulo modulo="ficha_clinica">
+                        <PantallaOdontograma3D />
+                      </RutaModulo>
+                    </RutaModulo>
+                  }
+                />
                 <Route
                   path="/pacientes/:id/:pestana?"
                   element={
@@ -312,10 +320,6 @@ export function Rutas() {
                     </RutaModulo>
                   }
                 />
-                {/* Prueba técnica del Sprint 2 (odontograma 3D): solo en desarrollo. */}
-                {import.meta.env.DEV && PruebaOdontograma ? (
-                  <Route path="/experimentos/odontograma" element={<PruebaOdontograma />} />
-                ) : null}
                 {/* Invitación abierta con la app cargada: se acepta fuera del armazón. */}
                 <Route path={RUTA_INVITACION} element={<AbrirInvitacion />} />
                 <Route path={RUTA_SEGURIDAD} element={<Seguridad />} />

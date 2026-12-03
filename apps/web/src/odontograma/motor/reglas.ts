@@ -49,6 +49,21 @@ export interface Toque {
 export type ResultadoClase = { cl: ClaseBlack; cara: Cara } | { error: string };
 
 /**
+ * Toque sintético sobre el centro de una cara, para marcar sin 3D (resumen 2D, teclado). Con la
+ * clase elegida a mano, `elegirClase` devuelve exactamente esa cara y esa clase cuando la
+ * combinación es válida para el diente (`motivoClaseInvalida` de @conecta/shared), así el marcado
+ * 2D pasa por las mismas reglas que el 3D.
+ */
+export function puntoDeCara(cara: Cara): PuntoCara {
+  return {
+    reg: CARA[cara],
+    t: 0.6,
+    u: cara === 'M' ? 1 : -1,
+    w: cara === 'V' ? 1 : -1,
+  };
+}
+
+/**
  * Clase de Black a partir de la cara tocada (doc 12 regla 2). Con `clase` manual, una clase que no
  * corresponde al diente se rechaza con mensaje (II en un incisivo; III o IV en un premolar o molar).
  */

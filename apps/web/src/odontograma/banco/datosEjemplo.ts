@@ -1,5 +1,5 @@
-/** Datos ficticios para la página de prueba (los del ejemplo de la maqueta, `EJEMPLO`). */
-import { normEstado, type EstadoOdontograma } from './odontograma/modelo.js';
+/** Datos ficticios para el banco de medición y las pruebas del motor (los del ejemplo de la maqueta, `EJEMPLO`). */
+import { normEstado, type EstadoOdontograma } from '../motor/modelo.js';
 
 const car = (cl: string, cara: string) => ({ cl, cara });
 
@@ -23,7 +23,7 @@ export const EJEMPLO_ADULTO: EstadoOdontograma = normEstado({
   26: { mk: ['sellante'] },
 });
 
-export const EJEMPLO_PEDIATRICO: EstadoOdontograma = normEstado({
+export const EJEMPLO_TEMPORAL: EstadoOdontograma = normEstado({
   55: { car: [car('I', 'O')] },
   64: { car: [car('II', 'M')] },
   74: { car: [car('I', 'O')] },

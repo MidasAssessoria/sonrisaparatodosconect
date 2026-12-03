@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { moduloDeRuta } from '../modulos.js';
 import { sedeInicial } from '../sesion/ProveedorSesion.js';
 import {
@@ -325,12 +325,7 @@ describe('selector de clínica', () => {
 });
 
 describe('Experimentos', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it('/experimentos/odontograma no existe fuera de desarrollo, ni siquiera para un dueño', async () => {
-    vi.stubEnv('DEV', false);
+  it('la prueba técnica del odontograma ya no tiene ruta: la reemplaza el 3D del paciente', async () => {
     const auth = crearAuthFalso({ conSesion: true });
     const f = crearFetchFalso({ 'GET /sesion': { cuerpo: sesionDe() } });
     renderApp({ auth, fetch: f.fetch, ruta: '/experimentos/odontograma' });

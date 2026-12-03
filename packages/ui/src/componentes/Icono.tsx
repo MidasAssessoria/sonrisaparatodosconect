@@ -128,6 +128,8 @@ const ICONOS = {
     P('M16 16.5 20.5 12 16 7.5'),
     P('M20.5 12H9'),
   ],
+  /* Agregado en @conecta/ui (Sprint 6, odontograma): flecha que vuelve, para «Deshacer». */
+  deshacer: [P('M9 14.5 4 9.5l5-5'), P('M4 9.5h10a5.5 5.5 0 0 1 0 11h-3')],
 } satisfies Record<string, Forma[]>;
 
 export type IconoNombre = keyof typeof ICONOS;

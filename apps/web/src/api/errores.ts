@@ -1,4 +1,4 @@
-import type { CodigoError, PacienteResumen, Turno } from '@conecta/shared';
+import type { CodigoError, HallazgosDiente, PacienteResumen, Turno } from '@conecta/shared';
 
 /**
  * Códigos que ve la web. Los de la API (`CodigoError`) más dos propios:
@@ -65,6 +65,21 @@ export class ErrorPacienteOcupado extends ErrorConecta {
     super('conflicto', mensaje, { estado: 409, detalles });
     this.name = 'ErrorPacienteOcupado';
     this.existente = existente;
+  }
+}
+
+/**
+ * 409 de `POST /pacientes/:id/odontograma/cambios` (contrato/odontograma.ts): el cambio choca con
+ * lo que otra persona guardó en el medio. `actual` son los hallazgos vigentes de ese diente, para
+ * que la pantalla se ponga al día sin recargar todo.
+ */
+export class ErrorConflictoOdontograma extends ErrorConecta {
+  readonly actual: HallazgosDiente;
+
+  constructor(mensaje: string, actual: HallazgosDiente, detalles: DetalleCampo[] = []) {
+    super('conflicto', mensaje, { estado: 409, detalles });
+    this.name = 'ErrorConflictoOdontograma';
+    this.actual = actual;
   }
 }
 

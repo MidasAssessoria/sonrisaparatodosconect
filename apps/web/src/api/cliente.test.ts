@@ -1,9 +1,12 @@
 import { CODIGOS_ERROR, type CodigoError } from '@conecta/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  cariesDe,
   crearFetchFalso,
+  entradaHistorialDe,
   IDS,
   IDS_PACIENTES,
+  odontogramaDe,
   personaDe,
   resumenDe,
   sedeDe,
@@ -14,6 +17,7 @@ import { baseApi, crearClienteApi, reintentarDesde } from './cliente.js';
 import {
   ErrorCiDuplicada,
   ErrorConecta,
+  ErrorConflictoOdontograma,
   esReintentable,
   mensajeDeError,
   reaccionPorCodigo,
@@ -477,5 +481,95 @@ describe('cliente de API: pacientes', () => {
     expect(url?.searchParams.get('cursor')).toBe('c2');
     expect(await api.buscar('0981 123')).toHaveLength(1);
     expect(f.pedidos[1]?.url.searchParams.get('q')).toBe('0981 123');
+  });
+});
+
+describe('odontograma (Sprint 6)', () => {
+  const PID = IDS_PACIENTES.ana;
+  const cambio = {
+    fdi: 36,
+    cerrar: [],
+    agregar: [
+      {
+        tipo: 'caries' as const,
+        cara: 'O' as const,
+        claseBlack: 'I' as const,
+        gradoMovilidad: null,
+        estado: 'por_realizar' as const,
+        nota: null,
+      },
+    ],
+    turnoId: null,
+  };
+
+  it('las 7 rutas: rutas, métodos y cuerpos del contrato', async () => {
+    const caries = cariesDe(36, 'O', 'I');
+    const entrada = entradaHistorialDe();
+    const f = crearFetchFalso({
+      'GET /pacientes/:id/odontograma': { cuerpo: odontogramaDe({ hallazgos: [caries] }) },
+      'POST /pacientes/:id/odontograma/cambios': { cuerpo: { fdi: 36, hallazgos: [caries] } },
+      'PATCH /hallazgos/:id/estado': { cuerpo: { ...caries, estado: 'realizado' } },
+      'GET /pacientes/:id/dientes/:fdi/historial': { cuerpo: { fdi: 36, entradas: [entrada] } },
+      'POST /pacientes/:id/dientes/:fdi/historial': { estado: 201, cuerpo: entrada },
+      'POST /historial-diente/:id/anular': {
+        cuerpo: {
+          ...entrada,
+          anulacion: { motivo: 'Error', por: 'Ana', en: '2026-12-03T12:00:00Z' },
+        },
+      },
+      'GET /odontograma/diagnosticos': { cuerpo: { diagnosticos: ['Pulpitis irreversible'] } },
+    });
+    const { api } = cliente(f.fetch);
+    expect((await api.odontograma.obtener(PID)).hallazgos).toEqual([caries]);
+    expect((await api.odontograma.cambiar(PID, cambio)).hallazgos).toEqual([caries]);
+    expect((await api.odontograma.cambiarEstado(caries.id, { estado: 'realizado' })).estado).toBe(
+      'realizado',
+    );
+    expect((await api.odontograma.historial(PID, 36)).entradas).toHaveLength(1);
+    await api.odontograma.agregarHistorial(PID, 36, {
+      fecha: '2026-12-01',
+      diagnostico: 'Pulpitis irreversible',
+      tratamiento: null,
+      nota: null,
+      profesionalId: null,
+      turnoId: null,
+    });
+    expect(
+      (await api.odontograma.anularHistorial(entrada.id, { motivo: 'Error' })).anulacion,
+    ).not.toBeNull();
+    expect((await api.odontograma.diagnosticos()).diagnosticos).toEqual(['Pulpitis irreversible']);
+    expect(f.pedidos.map((p) => `${p.metodo} ${p.url.pathname}`)).toEqual([
+      `GET /api/v1/pacientes/${PID}/odontograma`,
+      `POST /api/v1/pacientes/${PID}/odontograma/cambios`,
+      `PATCH /api/v1/hallazgos/${caries.id}/estado`,
+      `GET /api/v1/pacientes/${PID}/dientes/36/historial`,
+      `POST /api/v1/pacientes/${PID}/dientes/36/historial`,
+      `POST /api/v1/historial-diente/${entrada.id}/anular`,
+      'GET /api/v1/odontograma/diagnosticos',
+    ]);
+  });
+
+  it('409 de un cambio con `actual` → ErrorConflictoOdontograma; sin `actual`, conflicto común', async () => {
+    const otra = cariesDe(36, 'O', 'II');
+    let conActual = true;
+    const f = crearFetchFalso({
+      'POST /pacientes/:id/odontograma/cambios': () => ({
+        estado: 409,
+        cuerpo: {
+          codigo: 'conflicto',
+          mensaje: 'Otra persona cambió este diente.',
+          ...(conActual ? { actual: { fdi: 36, hallazgos: [otra] } } : {}),
+        },
+      }),
+    });
+    const { api } = cliente(f.fetch);
+    const e = await api.odontograma.cambiar(PID, cambio).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ErrorConflictoOdontograma);
+    expect((e as ErrorConflictoOdontograma).actual.hallazgos).toEqual([otra]);
+    expect((e as ErrorConflictoOdontograma).codigo).toBe('conflicto');
+    conActual = false;
+    const e2 = await api.odontograma.cambiar(PID, cambio).catch((x: unknown) => x);
+    expect(e2).toBeInstanceOf(ErrorConecta);
+    expect(e2).not.toBeInstanceOf(ErrorConflictoOdontograma);
   });
 });

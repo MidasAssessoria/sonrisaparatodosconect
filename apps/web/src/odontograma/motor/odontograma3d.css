@@ -1,4 +1,4 @@
-/* Odontograma 3D (prueba técnica). Colores clínicos fijos: tokens --clinico-* de @conecta/ui. */
+/* Odontograma 3D. Colores clínicos fijos: tokens --clinico-* de @conecta/ui. */
 .od3d {
   position: relative;
   isolation: isolate;

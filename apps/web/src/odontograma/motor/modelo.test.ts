@@ -24,12 +24,12 @@ describe('numeración FDI', () => {
   });
 
   it('temporal: 20 dientes, cuadrantes 5 a 8, posiciones 1 a 5', () => {
-    const fs = fdisDe('pediatrico');
+    const fs = fdisDe('temporal');
     expect(fs).toHaveLength(20);
     const o = orden(true);
     expect(o.sup).toEqual([55, 54, 53, 52, 51, 61, 62, 63, 64, 65]);
     expect(o.inf).toEqual([85, 84, 83, 82, 81, 71, 72, 73, 74, 75]);
-    expect(fs.every((f) => denticionDe(f) === 'pediatrico')).toBe(true);
+    expect(fs.every((f) => denticionDe(f) === 'temporal')).toBe(true);
   });
 
   it('valida el número', () => {

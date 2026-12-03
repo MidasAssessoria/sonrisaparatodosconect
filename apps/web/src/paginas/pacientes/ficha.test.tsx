@@ -86,6 +86,7 @@ describe('Pacientes: pestañas de la ficha', () => {
     // «Anamnesis» es clínica; «Historial» la ve quien ve la ficha (la API filtra lo clínico).
     expect(PESTANAS_FICHA.map((p) => [p.id, p.clinica])).toEqual([
       ['datos', false],
+      ['odontograma', true],
       ['anamnesis', true],
       ['historial', false],
     ]);

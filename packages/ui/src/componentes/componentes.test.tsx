@@ -30,8 +30,8 @@ import {
 } from '../index.js';
 
 describe('Icono', () => {
-  it('tiene los 36 íconos del bundle más «salir»', () => {
-    expect(NOMBRES_ICONOS).toHaveLength(37);
+  it('tiene los 36 íconos del bundle más «salir» y «deshacer»', () => {
+    expect(NOMBRES_ICONOS).toHaveLength(38);
     expect(Icono.nombres).toBe(NOMBRES_ICONOS);
   });
   it('es decorativo sin título y se anuncia con título', () => {

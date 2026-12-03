@@ -1,9 +1,16 @@
 /**
  * Odontograma 3D como componente controlado: el estado entra por props y cada toque sale como
- * evento. El componente no guarda nada: si el padre no actualiza `estado`, el diente no cambia.
+ * evento. El componente no guarda nada (ni en el navegador ni en la API): si el padre no actualiza
+ * `estado`, el diente no cambia. Quien guarda es `GuardadoOdontograma` (../guardado.ts).
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
-import { MotorOdontograma, type MedicionGiro, type Metricas, type Vista } from './motor.js';
+import {
+  MotorOdontograma,
+  type Calidad,
+  type MedicionGiro,
+  type Metricas,
+  type Vista,
+} from './motor.js';
 import {
   info,
   type ClaseElegida,
@@ -29,6 +36,10 @@ export interface PropsOdontograma3D {
   soloLectura?: boolean | undefined;
   /** Rótulos de lado dentro de la escena (siguen la vista; útil en la vista palatina/lingual). */
   rotulosLado?: boolean | undefined;
+  /** «simple» para tablets de gama media; cambiarla vuelve a crear el motor (el estado se conserva). */
+  calidad?: Calidad | undefined;
+  /** Diente marcado en los rótulos (p. ej. el de la ficha abierta). */
+  seleccionado?: number | null | undefined;
   /** Un evento por toque que cambia algo. */
   onCambio?: ((evento: CambioOdontograma) => void) | undefined;
   /** Toque que no cambia nada, con el motivo («La clase II es para premolares y molares»). */
@@ -61,6 +72,8 @@ export function Odontograma3D(props: PropsOdontograma3D): ReactElement {
     herramienta,
     vista = 'completo',
     soloLectura = false,
+    calidad = 'alta',
+    seleccionado = null,
     className,
     etiqueta,
   } = props;
@@ -100,11 +113,13 @@ export function Odontograma3D(props: PropsOdontograma3D): ReactElement {
       herramienta: p.herramienta,
       soloLectura: !!p.soloLectura,
       rotulosLado: !!p.rotulosLado,
+      calidad,
       alTocar,
       alElegir: (fdi) => ultimas.current.onElegirDiente?.(String(fdi)),
       alPrimerCuadro: (ms) => ultimas.current.onPrimerCuadro?.(ms),
     });
     motorRef.current = motor;
+    motor.setSeleccion(p.seleccionado ?? null);
     p.onControl?.({
       centrar: () => motor.centrar(),
       metricas: () => motor.metricas(),
@@ -117,13 +132,14 @@ export function Odontograma3D(props: PropsOdontograma3D): ReactElement {
       motor.dispose();
       motorRef.current = null;
     };
-  }, [webgl]);
+  }, [webgl, calidad]);
 
   useEffect(() => motorRef.current?.setEstado(estado), [estado]);
   useEffect(() => motorRef.current?.setDenticion(denticion), [denticion]);
   useEffect(() => motorRef.current?.setVista(vista), [vista]);
   useEffect(() => motorRef.current?.setHerramienta(herramienta), [herramienta]);
   useEffect(() => motorRef.current?.setSoloLectura(soloLectura), [soloLectura]);
+  useEffect(() => motorRef.current?.setSeleccion(seleccionado), [seleccionado]);
 
   const texto =
     etiqueta ??
@@ -131,7 +147,10 @@ export function Odontograma3D(props: PropsOdontograma3D): ReactElement {
   if (!webgl)
     return (
       <div className={['od3d', 'od3d--sin-webgl', className].filter(Boolean).join(' ')} role="note">
-        <p>Este equipo no puede mostrar el odontograma 3D. Usá la vista 2D de la ficha.</p>
+        <p>
+          Este equipo no puede mostrar el odontograma 3D. Marcá desde el resumen 2D de la ficha
+          (pestaña «Odontograma»): tocá un diente y elegí el hallazgo.
+        </p>
       </div>
     );
   return (
@@ -145,4 +164,4 @@ export function Odontograma3D(props: PropsOdontograma3D): ReactElement {
   );
 }
 
-export type { CambioOdontograma, MedicionGiro, Metricas, Vista };
+export type { Calidad, CambioOdontograma, MedicionGiro, Metricas, Vista };

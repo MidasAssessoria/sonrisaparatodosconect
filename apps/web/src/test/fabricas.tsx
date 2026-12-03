@@ -1,4 +1,12 @@
 import {
+  cambioOdontogramaSchema,
+  entradaHistorialDienteSchema,
+  hallazgoSchema,
+  motivoClaseInvalida,
+  odontogramaSchema,
+  type EntradaHistorialDiente,
+  type Hallazgo,
+  type Odontograma,
   ACCIONES,
   type Agenda,
   type OpcionesAgenda,
@@ -1024,4 +1032,133 @@ export function simularPantalla(ancho: number) {
     if (previo) Object.defineProperty(window, 'matchMedia', previo);
     else delete (window as { matchMedia?: unknown }).matchMedia;
   };
+}
+
+/* ── Odontograma ──────────────────────────────────────────────────────────────────────────── */
+
+let siguienteHallazgo = 9000;
+/** Id nuevo para un hallazgo o una entrada (uuid(9000), uuid(9001)…). */
+export function idNuevo(): string {
+  return uuid(siguienteHallazgo++);
+}
+
+/** Hallazgo vigente con los valores por defecto del contrato. */
+export function hallazgoDe(parcial: Partial<Hallazgo> & Pick<Hallazgo, 'fdi' | 'tipo'>): Hallazgo {
+  return hallazgoSchema.parse({
+    id: idNuevo(),
+    cara: null,
+    claseBlack: null,
+    gradoMovilidad: null,
+    estado: parcial.tipo === 'ausente' ? null : 'por_realizar',
+    nota: null,
+    detectadoEn: '2026-11-20T13:00:00Z',
+    detectadoPor: 'Dra. Marta Acosta',
+    realizadoEn: null,
+    realizadoPor: null,
+    ...parcial,
+  });
+}
+
+export function cariesDe(
+  fdi: number,
+  cara: Hallazgo['cara'],
+  claseBlack: Hallazgo['claseBlack'],
+  parcial: Partial<Hallazgo> = {},
+): Hallazgo {
+  return hallazgoDe({ fdi, tipo: 'caries', cara, claseBlack, ...parcial });
+}
+
+export function odontogramaDe(parcial: Partial<Odontograma> = {}): Odontograma {
+  return odontogramaSchema.parse({
+    pacienteId: IDS_PACIENTES.ana,
+    hallazgos: [],
+    denticion: { sugerida: 'adulto', mixta: false },
+    edad: 34,
+    ...parcial,
+  });
+}
+
+export function entradaHistorialDe(
+  parcial: Partial<EntradaHistorialDiente> = {},
+): EntradaHistorialDiente {
+  return entradaHistorialDienteSchema.parse({
+    id: idNuevo(),
+    fdi: 36,
+    fecha: '2026-11-20',
+    diagnostico: 'Caries oclusal profunda',
+    tratamiento: null,
+    nota: null,
+    profesional: { id: IDS_AGENDA.acosta, nombre: 'Dra. Marta Acosta' },
+    turnoId: null,
+    registradaPor: 'Dra. Marta Acosta',
+    registradaEn: '2026-11-20T13:30:00Z',
+    anulacion: null,
+    ...parcial,
+  });
+}
+
+/**
+ * API falsa del odontograma con las reglas del contrato: cierra y abre hallazgos en un diente
+ * (todo o nada), responde 409 con `actual` si un id de `cerrar` ya no está vigente o si lo que se
+ * agrega choca con lo vigente, y cambia el estado de un hallazgo. `vigentes` se puede tocar desde
+ * la prueba (otra persona marcando en el medio).
+ */
+export function servidorOdontograma(inicial: Hallazgo[] = []) {
+  const estado = { vigentes: [...inicial], cerrados: [] as Hallazgo[] };
+  const delDiente = (fdi: number) => estado.vigentes.filter((h) => h.fdi === fdi);
+  const clave = (h: Pick<Hallazgo, 'tipo' | 'cara'>) =>
+    h.tipo === 'caries' ? `caries:${h.cara ?? ''}` : h.tipo;
+  const conflicto = (fdi: number) => ({
+    estado: 409,
+    cuerpo: {
+      codigo: 'conflicto',
+      mensaje: 'Otra persona cambió este diente. Revisá lo que quedó guardado.',
+      actual: { fdi, hallazgos: delDiente(fdi) },
+    },
+  });
+  /** Aplica un cambio como la API: valida, cierra y abre; si choca, devuelve el fdi (409). */
+  function aplicar(cuerpo: unknown): { fdi: number; hallazgos: Hallazgo[] } | number {
+    const c = cambioOdontogramaSchema.parse(cuerpo);
+    const vig = delDiente(c.fdi);
+    if (!c.cerrar.every((id) => vig.some((h) => h.id === id))) return c.fdi;
+    const quedan = vig.filter((h) => !c.cerrar.includes(h.id));
+    const nuevos = c.agregar.map((n) => hallazgoDe({ ...n, fdi: c.fdi }));
+    const finales = [...quedan, ...nuevos];
+    const claves = finales.map(clave);
+    if (new Set(claves).size !== claves.length) return c.fdi;
+    const ausente = finales.some((h) => h.tipo === 'ausente');
+    if (
+      ausente &&
+      finales.some((h) => ['caries', 'extraccion_indicada', 'periodontal'].includes(h.tipo))
+    )
+      return c.fdi;
+    for (const h of nuevos)
+      if (h.tipo === 'caries' && h.cara && h.claseBlack)
+        if (motivoClaseInvalida(c.fdi, h.cara, h.claseBlack)) return c.fdi;
+    estado.cerrados.push(...vig.filter((h) => c.cerrar.includes(h.id)));
+    estado.vigentes = [...estado.vigentes.filter((h) => h.fdi !== c.fdi), ...finales];
+    return { fdi: c.fdi, hallazgos: finales };
+  }
+  const rutas = {
+    'GET /pacientes/:id/odontograma': () => ({
+      cuerpo: odontogramaDe({ hallazgos: estado.vigentes }),
+    }),
+    'POST /pacientes/:id/odontograma/cambios': ({ cuerpo }: { cuerpo: unknown }) => {
+      const r = aplicar(cuerpo);
+      return typeof r === 'number' ? conflicto(r) : { cuerpo: r };
+    },
+    'PATCH /hallazgos/:id/estado': ({ url, cuerpo }: { url: URL; cuerpo: unknown }) => {
+      const id = url.pathname.split('/').at(-2) ?? '';
+      const h = estado.vigentes.find((x) => x.id === id);
+      if (!h || h.tipo === 'ausente')
+        return {
+          estado: 409,
+          cuerpo: { codigo: 'conflicto', mensaje: 'Ese hallazgo ya no está vigente.' },
+        };
+      const nuevo = { ...h, estado: (cuerpo as { estado: Hallazgo['estado'] }).estado };
+      estado.vigentes = estado.vigentes.map((x) => (x.id === id ? nuevo : x));
+      return { cuerpo: nuevo };
+    },
+  };
+  return { estado, rutas, aplicar };
 }

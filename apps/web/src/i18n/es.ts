@@ -249,6 +249,7 @@ export const es = {
     },
     pestanas: {
       datos: 'Datos',
+      odontograma: 'Odontograma',
       anamnesis: 'Anamnesis',
       historial: 'Historial',
     },
@@ -789,6 +790,148 @@ export const es = {
       listo: 'Listo',
       cancelar: 'Cancelar',
       revisar: 'Revisá los datos marcados.',
+    },
+  },
+  odontograma: {
+    cargando: 'Cargando el odontograma…',
+    titulo3d: 'Odontograma 3D',
+    volverFicha: 'Volver a la ficha',
+    denticion: 'Dentición',
+    denticiones: {
+      adulto: 'Permanente 11–48',
+      temporal: 'Temporal 51–85',
+      ambas: 'Las dos',
+    },
+    sugerida: (edad: number | null, temporal: boolean) =>
+      edad === null
+        ? 'Sin fecha de nacimiento: se sugiere la dentición permanente.'
+        : `Sugerida por la edad (${edad === 1 ? '1 año' : `${edad} años`}): ${temporal ? 'temporal' : 'permanente'}.`,
+    mixta: 'Dentición mixta: revisá las dos.',
+    vista: 'Vista',
+    vistas: {
+      completo: 'Completo',
+      vestibular: 'Vestibular',
+      lingual: 'Palatina · lingual',
+      oclusal: 'Oclusal',
+    },
+    centrar: 'Centrar',
+    calidad: 'Calidad del 3D',
+    calidades: { alta: 'Alta', simple: 'Rápida' },
+    calidadAyuda:
+      'Si el 3D va lento en esta tablet, elegí «Rápida»: se ve igual, con bordes menos suaves y sin sombras.',
+    herramientas: 'Marcar en el odontograma',
+    marcar: 'Marcar',
+    sano: 'Sano',
+    sanoAyuda: 'Quita todas las marcas del diente.',
+    clase: 'Clase de Black',
+    clasePorCara: 'Por cara',
+    ayudaClase: {
+      auto: 'Tocá la cara del diente: la clase de Black sale sola.',
+      I: 'Clase I: fosas y fisuras (oclusal) · cara palatina de anteriores.',
+      II: 'Clase II: caras proximales de premolares y molares.',
+      III: 'Clase III: proximales de anteriores, sin el ángulo incisal.',
+      IV: 'Clase IV: proximales de anteriores, con el ángulo incisal.',
+      V: 'Clase V: tercio cervical, vestibular o lingual.',
+    },
+    ayudaMarcar:
+      'Tocá un diente para marcar; otro toque quita la marca. La movilidad sube de grado I a III y después se quita. Mantené apretado un diente para abrir su ficha.',
+    estadoNuevo: 'Las marcas nuevas nacen',
+    estados: { por_realizar: 'Por realizar', realizado: 'Realizado' },
+    soloLectura: 'Solo lectura: tu rol puede ver el odontograma, no marcarlo.',
+    ayudaLectura: 'Tocá un diente para abrir su ficha.',
+    guardando: (n: number) => (n === 1 ? 'Guardando 1 cambio…' : `Guardando ${n} cambios…`),
+    guardado: 'Todo guardado',
+    deshacer: 'Deshacer',
+    deshecho: (fdi: number) => `Se deshizo el último cambio del diente ${fdi}.`,
+    estadoCambiado: (fdi: number, realizado: boolean) =>
+      `Diente ${fdi}: el hallazgo quedó ${realizado ? 'realizado' : 'por realizar'}.`,
+    conflicto: (fdi: number, descartados: number) =>
+      `Otra persona cambió el diente ${fdi} mientras marcabas: te mostramos lo que quedó guardado` +
+      (descartados > 1
+        ? ` (${descartados} toques tuyos no se guardaron)`
+        : ' (tu último toque no se guardó)') +
+      '. Revisalo y marcá de nuevo si hace falta.',
+    errorGuardar: (fdi: number, descartados: number, mensaje: string) =>
+      `No se guardó ${descartados > 1 ? `${descartados} cambios` : 'el cambio'} del diente ${fdi} y volvió a como estaba. ${mensaje}`.trim(),
+    cerrarAviso: 'Cerrar aviso',
+    abrirDiente: 'Abrir la ficha de un diente',
+    elegirDiente: 'Elegí un diente',
+    medicion: 'Medición del 3D',
+    // Resumen 2D (pestaña de la ficha)
+    resumen: 'Odontograma resumido',
+    abrir3d: 'Abrir odontograma 3D',
+    abrir3dAyuda: 'Marcá por cara tocando el diente en 3D y mirá el historial clínico.',
+    sin3d:
+      'Este equipo no puede mostrar el 3D. Marcá desde acá: tocá un diente y elegí el hallazgo en la lista.',
+    marcar2dAyuda:
+      'Tocá un diente (o elegilo con el teclado) para ver su ficha y marcar hallazgos.',
+    ver2dAyuda: 'Tocá un diente para ver su ficha.',
+    superior: 'Superior',
+    inferior: 'Inferior',
+    derecha: 'Derecha',
+    izquierda: 'Izquierda',
+    arcadas: (temporal: boolean) =>
+      temporal ? 'Dentición temporal, 51 a 85' : 'Dentición permanente, 11 a 48',
+    porTipo: 'Hallazgos por tipo',
+    porRealizarRealizados: (p: number, r: number) =>
+      `${p} por realizar · ${r} ${r === 1 ? 'realizado' : 'realizados'}`,
+    sinHallazgos: 'Sin hallazgos vigentes: todos los dientes están sanos.',
+    sugiereRx: 'Sugiere radiografía',
+    sugiereRxTexto: (dientes: string) => `Movilidad, fístula o lesión periapical en ${dientes}.`,
+    leyenda: 'Leyenda',
+    leyendaRealizado: 'Círculo vacío: caries realizada (obturada).',
+    leyendaOtros: 'Otros hallazgos: punto con su color',
+    ocultos: (denticion: string, n: number) =>
+      `${denticion}: ${n} ${n === 1 ? 'hallazgo' : 'hallazgos'}. Elegí «Las dos» para verlos.`,
+    sanoLeyenda: 'Sano',
+    descripcionDiente: (fdi: number, nombre: string, hallazgos: string) =>
+      `${fdi}, ${nombre}: ${hallazgos}`,
+    dienteSano: 'sano',
+    // Ficha del diente
+    ficha: {
+      titulo: (fdi: number, nombre: string) => `${fdi} · ${nombre}`,
+      denticion: (temporal: boolean) => (temporal ? 'Dentición temporal' : 'Dentición permanente'),
+      hallazgos: 'Hallazgos vigentes',
+      sinHallazgos: 'Sano: no tiene hallazgos vigentes.',
+      sinEstado: 'Sin estado',
+      marcarRealizado: 'Marcar realizado',
+      marcarPorRealizar: 'Volver a por realizar',
+      guardandoDiente: 'Guardando los cambios de este diente…',
+      marcarTitulo: 'Marcar en este diente',
+      marcarAyuda: 'Elegí el hallazgo y tocá «Aplicar». Si ya está marcado, se quita.',
+      tipo: 'Hallazgo',
+      cara: 'Cara',
+      claseBlack: 'Clase de Black',
+      sinCaras: 'Este diente no admite caries por cara.',
+      estadoNuevo: 'Estado',
+      aplicar: 'Aplicar',
+      resultado: (m: string) => `Va a quedar: ${m}`,
+      historial: 'Historial',
+      historialCargando: 'Cargando el historial…',
+      historialVacio: 'Todavía no hay entradas para este diente.',
+      agregar: 'Agregar al historial',
+      fecha: 'Fecha',
+      diagnostico: 'Diagnóstico',
+      diagnosticoAyuda: 'Elegí una sugerencia o escribí otro.',
+      tratamiento: 'Tratamiento',
+      nota: 'Nota',
+      guardarEntrada: 'Guardar entrada',
+      entradaGuardada: 'Entrada guardada en el historial.',
+      faltaAlgo: 'Escribí al menos el diagnóstico, el tratamiento o una nota.',
+      fechaFutura: 'La fecha no puede ser posterior a hoy.',
+      largo: (max: number) => `Usá hasta ${max} caracteres.`,
+      anular: 'Anular',
+      anularEntrada: (fecha: string) => `Anular la entrada del ${fecha}`,
+      motivo: 'Motivo de la anulación',
+      motivoCorto: 'Contanos por qué se anula la entrada (al menos 3 letras).',
+      confirmarAnular: 'Anular entrada',
+      cancelar: 'Cancelar',
+      anulada: 'Anulada',
+      anuladaDetalle: (motivo: string, por: string | null) =>
+        `Motivo: ${motivo}${por ? ` · anuló ${por}` : ''}`,
+      registro: (quien: string | null, cuando: string) =>
+        quien ? `Registró ${quien} · ${cuando}` : `Registrada ${cuando}`,
+      profesional: (nombre: string) => `Profesional: ${nombre}`,
     },
   },
 } as const;

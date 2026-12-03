@@ -8,6 +8,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { CambioOdontograma, ControlOdontograma } from './Odontograma3D.js';
 
 interface RendererFalso {
+  opciones: { antialias?: boolean };
+  pixelRatio: number;
+  shadowMap: { enabled: boolean };
   domElement: HTMLCanvasElement;
   bucle: ((t: number) => void) | null;
   liberado: boolean;
@@ -34,12 +37,17 @@ vi.mock('three', async (original) => {
       render: { calls: 0, triangles: 0 },
       programs: [],
     };
-    constructor() {
+    opciones: { antialias?: boolean };
+    pixelRatio = 1;
+    constructor(opciones: { antialias?: boolean } = {}) {
+      this.opciones = opciones;
       renderers.push(this);
     }
-    setPixelRatio() {}
+    setPixelRatio(r: number) {
+      this.pixelRatio = r;
+    }
     getPixelRatio() {
-      return 1;
+      return this.pixelRatio;
     }
     setSize() {}
     setAnimationLoop(fn: ((t: number) => void) | null) {
@@ -69,7 +77,7 @@ vi.mock('three', async (original) => {
 vi.mock('./soporte.js', () => ({ hayWebGL: () => true }));
 
 const { Odontograma3D } = await import('./Odontograma3D.js');
-const { EJEMPLO_ADULTO } = await import('../datosEjemplo.js');
+const { EJEMPLO_ADULTO } = await import('../banco/datosEjemplo.js');
 
 /* ---------- registro de manejadores en window, document y lienzos ---------- */
 type Registro = { objetivo: EventTarget; tipo: string; fn: unknown };
@@ -151,7 +159,7 @@ describe('Odontograma3D (render simulado)', () => {
     renderers.length = 0;
     const base = vivos.length;
     for (let i = 0; i < MONTAJES; i++) {
-      const v = render(<Odontograma3D {...props} denticion={i % 2 ? 'pediatrico' : 'adulto'} />);
+      const v = render(<Odontograma3D {...props} denticion={i % 2 ? 'temporal' : 'adulto'} />);
       expect(v.container.querySelector('canvas')).not.toBeNull();
       // los rótulos entran al DOM con el primer cuadro (CSS2DRenderer)
       act(() => renderers[i]?.bucle?.(performance.now()));
@@ -171,7 +179,7 @@ describe('Odontograma3D (render simulado)', () => {
 
   it('dos instancias en la misma página no se pisan', () => {
     const a = render(<Odontograma3D {...props} />);
-    const b = render(<Odontograma3D {...props} denticion="pediatrico" soloLectura />);
+    const b = render(<Odontograma3D {...props} denticion="temporal" soloLectura />);
     expect(renderers).toHaveLength(2);
     const [ra, rb] = renderers as [RendererFalso, RendererFalso];
     act(() => {
@@ -188,7 +196,7 @@ describe('Odontograma3D (render simulado)', () => {
     b.rerender(
       <Odontograma3D
         {...props}
-        denticion="pediatrico"
+        denticion="temporal"
         soloLectura
         estado={{ 55: { car: [], ext: true, per: false, mk: [], rea: [], mov: 0 } }}
       />,
@@ -279,4 +287,48 @@ describe('Odontograma3D (render simulado)', () => {
     expect(eventos[1]).toMatchObject({ fdi: '36', accion: 'agregar' });
     v.unmount();
   }, 60_000);
+
+  it('calidad «simple»: sin antialias ni sombras y densidad baja; cambiarla rehace el motor', () => {
+    const v = render(<Odontograma3D {...props} calidad="simple" />);
+    const [r1] = renderers as [RendererFalso];
+    expect(r1.opciones.antialias).toBe(false);
+    expect(r1.shadowMap.enabled).toBe(false);
+    expect(r1.pixelRatio).toBeLessThanOrEqual(1.25);
+    v.rerender(<Odontograma3D {...props} calidad="alta" />);
+    expect(renderers).toHaveLength(2);
+    const r2 = renderers[1] as RendererFalso;
+    expect(r1.bucle).toBeNull();
+    expect(r1.contextoPerdido).toBe(true);
+    expect(r2.opciones.antialias).toBe(true);
+    expect(r2.shadowMap.enabled).toBe(true);
+    // el estado se conserva: viene por props
+    act(() => r2.bucle?.(performance.now()));
+    const num = [...v.container.querySelectorAll('.od3d-num')].find((e) => e.textContent === '28');
+    expect(num?.classList.contains('is-ext')).toBe(true);
+    v.unmount();
+  }, 60_000);
+
+  it('el diente elegido afuera (lista, ficha) se marca en los rótulos', () => {
+    const v = render(<Odontograma3D {...props} seleccionado={36} />);
+    act(() => renderers[0]?.bucle?.(performance.now()));
+    const sel = () =>
+      [...v.container.querySelectorAll('.od3d-num.is-sel')].map((e) => e.textContent?.slice(0, 2));
+    expect(sel()).toEqual(['36']);
+    v.rerender(<Odontograma3D {...props} seleccionado={11} />);
+    expect(sel()).toEqual(['11']);
+    v.rerender(<Odontograma3D {...props} seleccionado={null} />);
+    expect(sel()).toEqual([]);
+    v.unmount();
+  }, 60_000);
+});
+
+describe('densidadPixeles', () => {
+  it('«alta» como la maqueta; «simple» nunca pasa de 1,25', async () => {
+    const { densidadPixeles } = await import('./motor.js');
+    expect(densidadPixeles(2, false, false)).toBe(3);
+    expect(densidadPixeles(2, true, false)).toBeCloseTo(2.3);
+    expect(densidadPixeles(3, true, false)).toBe(2.6);
+    expect(densidadPixeles(2, true, true)).toBe(1.25);
+    expect(densidadPixeles(1, false, true)).toBe(1);
+  });
 });
