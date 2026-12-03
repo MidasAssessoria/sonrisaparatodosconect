@@ -71,7 +71,9 @@ function toqueCompleto(
   if (!cuerpo) throw new Error('el toque no generó pedido');
   expect(cambioOdontogramaSchema.safeParse(cuerpo).success).toBe(true);
   const r = api.aplicar(cuerpo);
-  if (typeof r === 'number') throw new Error('la API falsa rechazó el cambio (409)');
+  if (r.tipo !== 'ok') throw new Error(`la API falsa rechazó el cambio: ${JSON.stringify(r)}`);
+  // los ids abiertos son los nuevos, en el orden de `agregar`
+  expect(r.resultado.abiertos).toHaveLength(cuerpo.agregar.length);
   // lo vigente en la API es exactamente lo que dibujó el motor
   expect(canon(normM(estadoDeHallazgos(api.estado.vigentes)[String(fdi)]))).toBe(
     canon(normM(ev.marca)),
@@ -173,6 +175,7 @@ describe('motor → API: un toque es un pedido atómico por diente (doc 12)', ()
           gradoMovilidad: null,
           estado: 'realizado',
           nota: null,
+          reabre: null,
         },
       ],
       turnoId: null,
@@ -283,6 +286,7 @@ describe('motor → API: un toque es un pedido atómico por diente (doc 12)', ()
         gradoMovilidad: null,
         estado: null,
         nota: null,
+        reabre: null,
       },
     ]);
     // la corona no se toca
@@ -298,6 +302,16 @@ describe('motor → API: un toque es un pedido atómico por diente (doc 12)', ()
     expect(cuerpo.agregar).toEqual([
       expect.objectContaining({ tipo: 'extraccion_indicada', estado: 'por_realizar' }),
     ]);
+  });
+
+  it('la base no deja extracción indicada con caries vigentes: un cuerpo que lo intente choca', () => {
+    const api = servidorOdontograma([cariesDe(26, 'O', 'I')]);
+    const r = api.aplicar({
+      fdi: 26,
+      cerrar: [],
+      agregar: [{ tipo: 'extraccion_indicada', estado: 'por_realizar' }],
+    });
+    expect(r).toEqual({ tipo: 'conflicto', fdi: 26 });
   });
 
   it('«sano» cierra todo lo vigente del diente y no abre nada', () => {

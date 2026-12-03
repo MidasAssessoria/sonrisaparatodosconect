@@ -497,6 +497,7 @@ describe('odontograma (Sprint 6)', () => {
         gradoMovilidad: null,
         estado: 'por_realizar' as const,
         nota: null,
+        reabre: null,
       },
     ],
     turnoId: null,
@@ -507,7 +508,9 @@ describe('odontograma (Sprint 6)', () => {
     const entrada = entradaHistorialDe();
     const f = crearFetchFalso({
       'GET /pacientes/:id/odontograma': { cuerpo: odontogramaDe({ hallazgos: [caries] }) },
-      'POST /pacientes/:id/odontograma/cambios': { cuerpo: { fdi: 36, hallazgos: [caries] } },
+      'POST /pacientes/:id/odontograma/cambios': {
+        cuerpo: { fdi: 36, hallazgos: [caries], abiertos: [caries.id] },
+      },
       'PATCH /hallazgos/:id/estado': { cuerpo: { ...caries, estado: 'realizado' } },
       'GET /pacientes/:id/dientes/:fdi/historial': { cuerpo: { fdi: 36, entradas: [entrada] } },
       'POST /pacientes/:id/dientes/:fdi/historial': { estado: 201, cuerpo: entrada },
@@ -521,7 +524,11 @@ describe('odontograma (Sprint 6)', () => {
     });
     const { api } = cliente(f.fetch);
     expect((await api.odontograma.obtener(PID)).hallazgos).toEqual([caries]);
-    expect((await api.odontograma.cambiar(PID, cambio)).hallazgos).toEqual([caries]);
+    expect(await api.odontograma.cambiar(PID, cambio)).toEqual({
+      fdi: 36,
+      hallazgos: [caries],
+      abiertos: [caries.id],
+    });
     expect((await api.odontograma.cambiarEstado(caries.id, { estado: 'realizado' })).estado).toBe(
       'realizado',
     );
@@ -571,5 +578,25 @@ describe('odontograma (Sprint 6)', () => {
     const e2 = await api.odontograma.cambiar(PID, cambio).catch((x: unknown) => x);
     expect(e2).toBeInstanceOf(ErrorConecta);
     expect(e2).not.toBeInstanceOf(ErrorConflictoOdontograma);
+  });
+
+  it('409 del cambio de estado con `actual` → ErrorConflictoOdontograma, como en cambios', async () => {
+    const quitada = cariesDe(16, 'O', 'I');
+    const f = crearFetchFalso({
+      'PATCH /hallazgos/:id/estado': {
+        estado: 409,
+        cuerpo: {
+          codigo: 'conflicto',
+          mensaje: 'Otra persona quitó ese hallazgo.',
+          actual: { fdi: 16, hallazgos: [] },
+        },
+      },
+    });
+    const { api } = cliente(f.fetch);
+    const e = await api.odontograma
+      .cambiarEstado(quitada.id, { estado: 'realizado' })
+      .catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ErrorConflictoOdontograma);
+    expect((e as ErrorConflictoOdontograma).actual).toEqual({ fdi: 16, hallazgos: [] });
   });
 });

@@ -115,10 +115,14 @@ export function nuevoDeCambio(c: CambioHallazgo): NuevoHallazgo {
     gradoMovilidad: c.tipo === 'movilidad' ? (c.grado ?? 1) : null,
     estado: c.tipo === 'ausente' ? null : (c.estado ?? 'por_realizar'),
     nota: null,
+    reabre: null,
   };
 }
 
-/** Un hallazgo que se cerró, como hallazgo nuevo igual (para deshacer: se vuelve a abrir). */
+/**
+ * Un hallazgo que se cerró, vuelto a abrir igual (deshacer). Con `reabre` la API copia quién y
+ * cuándo lo detectó y lo realizó, y lo audita como restauración.
+ */
 export function nuevoDeHallazgo(h: Hallazgo): NuevoHallazgo {
   return {
     tipo: h.tipo,
@@ -127,6 +131,7 @@ export function nuevoDeHallazgo(h: Hallazgo): NuevoHallazgo {
     gradoMovilidad: h.tipo === 'movilidad' ? h.gradoMovilidad : null,
     estado: h.tipo === 'ausente' ? null : (h.estado ?? 'por_realizar'),
     nota: h.nota,
+    reabre: h.id,
   };
 }
 

@@ -222,6 +222,7 @@ describe('Resumen 2D del odontograma', () => {
           gradoMovilidad: null,
           estado: 'realizado',
           nota: null,
+          reabre: null,
         },
       ],
       turnoId: null,

@@ -7,6 +7,7 @@ import {
   type EntradaHistorialDiente,
   type Hallazgo,
   type Odontograma,
+  type ResultadoCambioOdontograma,
   ACCIONES,
   type Agenda,
   type OpcionesAgenda,
@@ -1097,11 +1098,20 @@ export function entradaHistorialDe(
   });
 }
 
+/** Lo que devuelve `aplicar` de la API falsa: el resultado, un 409 (con su diente) o un 400. */
+export type AplicadoOdontograma =
+  | { tipo: 'ok'; resultado: ResultadoCambioOdontograma }
+  | { tipo: 'conflicto'; fdi: number }
+  | { tipo: 'invalido'; campo: string; mensaje: string };
+
 /**
  * API falsa del odontograma con las reglas del contrato: cierra y abre hallazgos en un diente
- * (todo o nada), responde 409 con `actual` si un id de `cerrar` ya no está vigente o si lo que se
- * agrega choca con lo vigente, y cambia el estado de un hallazgo. `vigentes` se puede tocar desde
- * la prueba (otra persona marcando en el medio).
+ * (todo o nada) y responde los vigentes con los ids abiertos; 409 con `actual` si un id de
+ * `cerrar` ya no está vigente o si lo que queda choca (una caries por cara, uno de cada otro tipo,
+ * «ausente» sin caries/extracción/periodontal, extracción sin caries, clase de Black válida);
+ * `reabre` exige un hallazgo cerrado de ese diente igual al que se abre y copia quién y cuándo.
+ * El cambio de estado responde 409 con `actual` si el hallazgo ya no está vigente. `vigentes` se
+ * puede tocar desde la prueba (otra persona marcando en el medio).
  */
 export function servidorOdontograma(inicial: Hallazgo[] = []) {
   const estado = { vigentes: [...inicial], cerrados: [] as Hallazgo[] };
@@ -1116,28 +1126,81 @@ export function servidorOdontograma(inicial: Hallazgo[] = []) {
       actual: { fdi, hallazgos: delDiente(fdi) },
     },
   });
-  /** Aplica un cambio como la API: valida, cierra y abre; si choca, devuelve el fdi (409). */
-  function aplicar(cuerpo: unknown): { fdi: number; hallazgos: Hallazgo[] } | number {
+  /** Aplica un cambio como la API: valida, cierra y abre, todo o nada. */
+  function aplicar(cuerpo: unknown): AplicadoOdontograma {
     const c = cambioOdontogramaSchema.parse(cuerpo);
     const vig = delDiente(c.fdi);
-    if (!c.cerrar.every((id) => vig.some((h) => h.id === id))) return c.fdi;
+    if (!c.cerrar.every((id) => vig.some((h) => h.id === id)))
+      return { tipo: 'conflicto', fdi: c.fdi };
     const quedan = vig.filter((h) => !c.cerrar.includes(h.id));
-    const nuevos = c.agregar.map((n) => hallazgoDe({ ...n, fdi: c.fdi }));
+    const cerradosAhora = vig.filter((h) => c.cerrar.includes(h.id));
+    const nuevos: Hallazgo[] = [];
+    for (const [i, n] of c.agregar.entries()) {
+      const { reabre, ...datos } = n;
+      if (!reabre) {
+        nuevos.push(hallazgoDe({ ...datos, fdi: c.fdi }));
+        continue;
+      }
+      const viejo = [...estado.cerrados, ...cerradosAhora].find((h) => h.id === reabre);
+      const igual =
+        viejo &&
+        viejo.fdi === c.fdi &&
+        viejo.tipo === n.tipo &&
+        viejo.cara === n.cara &&
+        viejo.claseBlack === n.claseBlack &&
+        viejo.gradoMovilidad === n.gradoMovilidad;
+      if (!igual)
+        return {
+          tipo: 'invalido',
+          campo: `agregar.${i}.reabre`,
+          mensaje: 'Solo se reabre un hallazgo cerrado igual, del mismo diente.',
+        };
+      nuevos.push(
+        hallazgoDe({
+          ...datos,
+          fdi: c.fdi,
+          detectadoEn: viejo.detectadoEn,
+          detectadoPor: viejo.detectadoPor,
+          realizadoEn: viejo.realizadoEn,
+          realizadoPor: viejo.realizadoPor,
+        }),
+      );
+    }
     const finales = [...quedan, ...nuevos];
     const claves = finales.map(clave);
-    if (new Set(claves).size !== claves.length) return c.fdi;
-    const ausente = finales.some((h) => h.tipo === 'ausente');
-    if (
-      ausente &&
-      finales.some((h) => ['caries', 'extraccion_indicada', 'periodontal'].includes(h.tipo))
-    )
-      return c.fdi;
+    if (new Set(claves).size !== claves.length) return { tipo: 'conflicto', fdi: c.fdi };
+    const hay = (...tipos: string[]) => finales.some((h) => tipos.includes(h.tipo));
+    if (hay('ausente') && hay('caries', 'extraccion_indicada', 'periodontal'))
+      return { tipo: 'conflicto', fdi: c.fdi };
+    if (hay('extraccion_indicada') && hay('caries')) return { tipo: 'conflicto', fdi: c.fdi };
     for (const h of nuevos)
       if (h.tipo === 'caries' && h.cara && h.claseBlack)
-        if (motivoClaseInvalida(c.fdi, h.cara, h.claseBlack)) return c.fdi;
-    estado.cerrados.push(...vig.filter((h) => c.cerrar.includes(h.id)));
+        if (motivoClaseInvalida(c.fdi, h.cara, h.claseBlack))
+          return { tipo: 'conflicto', fdi: c.fdi };
+    estado.cerrados.push(...cerradosAhora);
     estado.vigentes = [...estado.vigentes.filter((h) => h.fdi !== c.fdi), ...finales];
-    return { fdi: c.fdi, hallazgos: finales };
+    return {
+      tipo: 'ok',
+      resultado: { fdi: c.fdi, hallazgos: finales, abiertos: nuevos.map((h) => h.id) },
+    };
+  }
+  /** Cambio de estado como la API: 409 con `actual` si el hallazgo ya no está vigente. */
+  function cambiarEstado(id: string, nuevoEstado: Hallazgo['estado']) {
+    const h = estado.vigentes.find((x) => x.id === id);
+    if (!h) {
+      const cerrado = estado.cerrados.find((x) => x.id === id);
+      return cerrado
+        ? conflicto(cerrado.fdi)
+        : { estado: 404, cuerpo: { codigo: 'no_encontrado', mensaje: 'No está.' } };
+    }
+    if (h.tipo === 'ausente')
+      return {
+        estado: 400,
+        cuerpo: { codigo: 'datos_invalidos', mensaje: 'El diente ausente no lleva estado.' },
+      };
+    const nuevo = { ...h, estado: nuevoEstado };
+    estado.vigentes = estado.vigentes.map((x) => (x.id === id ? nuevo : x));
+    return { cuerpo: nuevo };
   }
   const rutas = {
     'GET /pacientes/:id/odontograma': () => ({
@@ -1145,20 +1208,22 @@ export function servidorOdontograma(inicial: Hallazgo[] = []) {
     }),
     'POST /pacientes/:id/odontograma/cambios': ({ cuerpo }: { cuerpo: unknown }) => {
       const r = aplicar(cuerpo);
-      return typeof r === 'number' ? conflicto(r) : { cuerpo: r };
+      if (r.tipo === 'ok') return { cuerpo: r.resultado };
+      if (r.tipo === 'conflicto') return conflicto(r.fdi);
+      return {
+        estado: 400,
+        cuerpo: {
+          codigo: 'datos_invalidos',
+          mensaje: r.mensaje,
+          detalles: [{ campo: r.campo, mensaje: r.mensaje }],
+        },
+      };
     },
-    'PATCH /hallazgos/:id/estado': ({ url, cuerpo }: { url: URL; cuerpo: unknown }) => {
-      const id = url.pathname.split('/').at(-2) ?? '';
-      const h = estado.vigentes.find((x) => x.id === id);
-      if (!h || h.tipo === 'ausente')
-        return {
-          estado: 409,
-          cuerpo: { codigo: 'conflicto', mensaje: 'Ese hallazgo ya no está vigente.' },
-        };
-      const nuevo = { ...h, estado: (cuerpo as { estado: Hallazgo['estado'] }).estado };
-      estado.vigentes = estado.vigentes.map((x) => (x.id === id ? nuevo : x));
-      return { cuerpo: nuevo };
-    },
+    'PATCH /hallazgos/:id/estado': ({ url, cuerpo }: { url: URL; cuerpo: unknown }) =>
+      cambiarEstado(
+        url.pathname.split('/').at(-2) ?? '',
+        (cuerpo as { estado: Hallazgo['estado'] }).estado,
+      ),
   };
-  return { estado, rutas, aplicar };
+  return { estado, rutas, aplicar, cambiarEstado, conflicto };
 }

@@ -48,22 +48,23 @@ function apiControlada(inicial: Hallazgo[] = []) {
   async function responder(i: number) {
     const l = llamadas[i];
     if (!l) throw new Error(`no hay llamada ${i}`);
+    const conflicto = (fdi: number) =>
+      new ErrorConflictoOdontograma('Otra persona cambió este diente.', {
+        fdi,
+        hallazgos: servidor.estado.vigentes.filter((h) => h.fdi === fdi),
+      });
     if (l.tipo === 'estado') {
       const { id, estado } = l.cuerpo as { id: string; estado: Hallazgo['estado'] };
-      const h = servidor.estado.vigentes.find((x) => x.id === id) as Hallazgo;
-      const nuevo = { ...h, estado };
-      servidor.estado.vigentes = servidor.estado.vigentes.map((x) => (x.id === id ? nuevo : x));
-      l.resolver(nuevo);
+      const r = servidor.cambiarEstado(id, estado);
+      if ('estado' in r && r.estado === 409) {
+        const cerrado = servidor.estado.cerrados.find((h) => h.id === id) as Hallazgo;
+        l.rechazar(conflicto(cerrado.fdi));
+      } else l.resolver(r.cuerpo);
     } else {
       const r = servidor.aplicar(l.cuerpo);
-      if (typeof r === 'number')
-        l.rechazar(
-          new ErrorConflictoOdontograma('Otra persona cambió este diente.', {
-            fdi: r,
-            hallazgos: servidor.estado.vigentes.filter((h) => h.fdi === r),
-          }),
-        );
-      else l.resolver(r);
+      if (r.tipo === 'conflicto') l.rechazar(conflicto(r.fdi));
+      else if (r.tipo === 'invalido') l.rechazar(new ErrorConecta('datos_invalidos', r.mensaje));
+      else l.resolver(r.resultado);
     }
     await esperar();
   }
@@ -215,7 +216,14 @@ describe('GuardadoOdontograma', () => {
   });
 
   it('deshacer: manda el cambio inverso (cierra lo que abrió, reabre lo que cerró)', async () => {
-    const caries = cariesDe(46, 'O', 'I', { estado: 'realizado', nota: 'Obturada en 2025' });
+    const caries = cariesDe(46, 'O', 'I', {
+      estado: 'realizado',
+      nota: 'Obturada en 2025',
+      detectadoEn: '2025-03-10T13:00:00Z',
+      detectadoPor: 'Dr. Esteban Rojas',
+      realizadoEn: '2025-04-02T14:00:00Z',
+      realizadoPor: 'Dr. Esteban Rojas',
+    });
     const per = hallazgoDe({ fdi: 46, tipo: 'periodontal' });
     const a = apiControlada([caries, per]);
     const g = new GuardadoOdontograma([caries, per], a.api);
@@ -243,8 +251,9 @@ describe('GuardadoOdontograma', () => {
           claseBlack: 'I',
           estado: 'realizado',
           nota: 'Obturada en 2025',
+          reabre: caries.id,
         }),
-        expect.objectContaining({ tipo: 'periodontal', estado: 'por_realizar' }),
+        expect.objectContaining({ tipo: 'periodontal', estado: 'por_realizar', reabre: per.id }),
       ]),
     );
     await a.responder(1);
@@ -253,6 +262,13 @@ describe('GuardadoOdontograma', () => {
     // nada se borró: son hallazgos nuevos (otro id) y lo cerrado quedó en la API
     expect(inst.hallazgos.map((h) => h.tipo).sort()).toEqual(['caries', 'periodontal']);
     expect(inst.hallazgos.some((h) => h.id === caries.id)).toBe(false);
+    // `reabre` conserva quién y cuándo lo detectó y lo realizó
+    expect(inst.hallazgos.find((h) => h.tipo === 'caries')).toMatchObject({
+      detectadoEn: '2025-03-10T13:00:00Z',
+      detectadoPor: 'Dr. Esteban Rojas',
+      realizadoEn: '2025-04-02T14:00:00Z',
+      realizadoPor: 'Dr. Esteban Rojas',
+    });
     expect(a.servidor.estado.cerrados.map((h) => h.tipo).sort()).toEqual([
       'ausente',
       'caries',
@@ -328,6 +344,32 @@ describe('GuardadoOdontograma', () => {
     await a.fallar(1);
     expect(g.instantanea().estado['16']?.rea).toEqual(['car:O']);
     expect(g.instantanea().aviso).toMatchObject({ tipo: 'error', fdi: 16 });
+  });
+
+  it('estado de un hallazgo que otra persona quitó: 409 con actual, el diente se pone al día', async () => {
+    const caries = cariesDe(16, 'O', 'I');
+    const a = apiControlada([caries]);
+    const g = new GuardadoOdontograma([caries], a.api);
+    g.cambiarEstado(caries.id, 'realizado');
+    // otra persona cerró la caries y marcó un sellante
+    const sellante = hallazgoDe({ fdi: 16, tipo: 'sellante' });
+    a.servidor.estado.vigentes = [sellante];
+    a.servidor.estado.cerrados = [caries];
+    await a.responder(0);
+    const inst = g.instantanea();
+    expect(inst.hallazgos).toEqual([sellante]);
+    expect(inst.estado['16']).toMatchObject({ car: [], mk: ['sellante'] });
+    expect(inst.aviso).toMatchObject({ tipo: 'conflicto', fdi: 16, descartados: 1 });
+  });
+
+  it('los agregados de un toque son los ids que la API dice que abrió (`abiertos`)', async () => {
+    const a = apiControlada();
+    const g = new GuardadoOdontograma([], a.api);
+    g.tocar(toque(g.instantanea().estado, 31, 'movilidad'));
+    await a.responder(0);
+    const abierto = g.instantanea().hallazgos[0] as Hallazgo;
+    g.deshacer();
+    expect((a.llamadas[1]?.cuerpo as CuerpoCambio).cerrar).toEqual([abierto.id]);
   });
 
   it('sincronizar toma lo nuevo de la API, salvo en los dientes con pedidos en curso', async () => {

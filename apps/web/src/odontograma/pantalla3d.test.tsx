@@ -219,6 +219,7 @@ describe('Odontograma 3D del paciente', () => {
           gradoMovilidad: null,
           estado: 'realizado',
           nota: null,
+          reabre: null,
         },
       ],
       turnoId: null,
@@ -321,7 +322,7 @@ describe('Odontograma 3D del paciente', () => {
     expect(de(f.pedidos, 'POST', CAMBIOS)[1]?.cuerpo).toMatchObject({
       fdi: 26,
       cerrar: [ext.id],
-      agregar: [{ tipo: 'caries', cara: 'O', claseBlack: 'I' }],
+      agregar: [{ tipo: 'caries', cara: 'O', claseBlack: 'I', reabre: caries.id }],
     });
     expect(
       await screen.findByText('Se deshizo el último cambio del diente 26.'),

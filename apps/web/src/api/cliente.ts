@@ -3,7 +3,7 @@ import {
   entradaHistorialDienteSchema,
   errorConflictoOdontogramaSchema,
   hallazgoSchema,
-  hallazgosDienteSchema,
+  resultadoCambioOdontogramaSchema,
   historialDienteSchema,
   odontogramaSchema,
   type AnularEntradaHistorial,
@@ -13,7 +13,7 @@ import {
   type Diagnosticos,
   type EntradaHistorialDiente,
   type Hallazgo,
-  type HallazgosDiente,
+  type ResultadoCambioOdontograma,
   type HistorialDiente,
   type Odontograma,
   agendaConfigSchema,
@@ -259,8 +259,8 @@ function errorPacienteOcupado(estado: number, cuerpo: unknown): ErrorConecta | u
 }
 
 /**
- * 409 de un cambio del odontograma con los hallazgos vigentes del diente (`actual`) →
- * `ErrorConflictoOdontograma`. Un 409 sin `actual` queda como conflicto común.
+ * 409 de un cambio del odontograma o de un cambio de estado con los hallazgos vigentes del diente
+ * (`actual`) → `ErrorConflictoOdontograma`. Un 409 sin `actual` queda como conflicto común.
  */
 function errorConflictoOdontograma(estado: number, cuerpo: unknown): ErrorConecta | undefined {
   if (estado !== 409) return undefined;
@@ -869,24 +869,28 @@ export function crearClienteApi(opciones: OpcionesClienteApi) {
           esquema: odontogramaSchema,
         }),
       /**
-       * Responde los hallazgos vigentes del diente. 409 con `actual` (otra persona marcó en el
-       * medio) → `ErrorConflictoOdontograma`.
+       * Responde los hallazgos vigentes del diente y los ids abiertos (en el orden de `agregar`).
+       * 409 con `actual` (otra persona marcó en el medio) → `ErrorConflictoOdontograma`.
        */
-      cambiar: (pid: string, cambio: CambioOdontograma): Promise<HallazgosDiente> =>
+      cambiar: (pid: string, cambio: CambioOdontograma): Promise<ResultadoCambioOdontograma> =>
         pedir({
           metodo: 'POST',
           ruta: `/pacientes/${seg(pid)}/odontograma/cambios`,
           cuerpo: cambio,
-          esquema: hallazgosDienteSchema,
+          esquema: resultadoCambioOdontogramaSchema,
           errorPropio: errorConflictoOdontograma,
         }),
-      /** Por realizar ↔ realizado de un hallazgo vigente (no «ausente»). Responde el hallazgo. */
+      /**
+       * Por realizar ↔ realizado de un hallazgo vigente (no «ausente»). Responde el hallazgo. Si ya
+       * no está vigente, 409 con `actual` → `ErrorConflictoOdontograma`, como en `cambiar`.
+       */
       cambiarEstado: (hallazgoId: string, datos: CambiarEstadoHallazgo): Promise<Hallazgo> =>
         pedir({
           metodo: 'PATCH',
           ruta: `/hallazgos/${seg(hallazgoId)}/estado`,
           cuerpo: datos,
           esquema: hallazgoSchema,
+          errorPropio: errorConflictoOdontograma,
         }),
       /** Entradas del diente, de la más nueva a la más vieja (las anuladas también). */
       historial: (pid: string, fdi: number): Promise<HistorialDiente> =>

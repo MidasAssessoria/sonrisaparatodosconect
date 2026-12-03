@@ -12,14 +12,16 @@
  *   - Cualquier otro error (red caída, 403, 500…): el diente vuelve a lo confirmado, se descartan
  *     los toques pendientes de ese diente y se avisa cuántos. Ningún toque se pierde sin aviso.
  *   - Deshacer: el último toque guardado se revierte con el cambio inverso (cerrar lo que abrió y
- *     volver a abrir lo que cerró). Nada se borra: quedan las vigencias en la base.
- *   - El estado de un hallazgo (por realizar / realizado) pasa por la misma cola del diente.
+ *     volver a abrir con `reabre` lo que cerró, conservando quién y cuándo). Nada se borra:
+ *     quedan las vigencias en la base.
+ *   - El estado de un hallazgo (por realizar / realizado) pasa por la misma cola del diente; su 409
+ *     con `actual` se trata igual que el de un toque.
  */
 import type {
   CambioOdontograma as CuerpoCambio,
   EstadoHallazgo,
   Hallazgo,
-  HallazgosDiente,
+  ResultadoCambioOdontograma,
 } from '@conecta/shared';
 import { ErrorConflictoOdontograma } from '../api/errores.js';
 import type { EstadoOdontograma, MarcaDiente } from './motor/modelo.js';
@@ -33,7 +35,7 @@ import {
 
 /** Lo que el guardado necesita de la API (ya atado al paciente). */
 export interface ApiGuardado {
-  cambiar(cuerpo: CuerpoCambio): Promise<HallazgosDiente>;
+  cambiar(cuerpo: CuerpoCambio): Promise<ResultadoCambioOdontograma>;
   cambiarEstado(hallazgoId: string, estado: EstadoHallazgo): Promise<Hallazgo>;
 }
 
@@ -95,6 +97,10 @@ interface Paso {
   agregados: Hallazgo[];
 }
 
+/** Los hallazgos que abrió un cambio, según los ids que responde la API (`abiertos`). */
+const abiertosDe = (r: ResultadoCambioOdontograma): Hallazgo[] =>
+  r.abiertos.flatMap((id) => r.hallazgos.filter((h) => h.id === id));
+
 const mismosIds = (a: readonly Hallazgo[], b: readonly Hallazgo[]) =>
   a.length === b.length && a.every((h) => b.some((x) => x.id === h.id));
 
@@ -142,7 +148,7 @@ export class GuardadoOdontograma {
         return {
           vigentes: r.hallazgos,
           cerrados: vigentes.filter((h) => cuerpo.cerrar.includes(h.id)),
-          agregados: r.hallazgos.filter((h) => !vigentes.some((v) => v.id === h.id)),
+          agregados: abiertosDe(r),
         };
       },
     });
@@ -170,7 +176,7 @@ export class GuardadoOdontograma {
         return {
           vigentes: r.hallazgos,
           cerrados: vigentes.filter((h) => idsAgregados.has(h.id)),
-          agregados: r.hallazgos.filter((h) => !vigentes.some((v) => v.id === h.id)),
+          agregados: abiertosDe(r),
         };
       },
       // Sin conflicto (p. ej. sin conexión), el toque sigue ahí: se puede volver a deshacer.
