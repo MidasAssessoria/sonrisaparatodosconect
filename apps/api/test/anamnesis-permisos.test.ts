@@ -153,7 +153,8 @@ const CASOS: Caso[] = [
 describe('anamnesis: permisos y aislamiento', () => {
   it('la matriz cubre exactamente las rutas del Sprint 4 del contrato', () => {
     const delSprint = RUTAS_API.filter(
-      (r) => r.includes('/anamnesis') || r.includes('/historial'),
+      // El historial del paciente; el del diente (Sprint 6) es de odontograma-permisos.test.ts.
+      (r) => r.includes('/anamnesis') || r.includes(' /pacientes/:id/historial '),
     ).map((r) => r.split(' ').slice(0, 2).join(' '));
     expect(CASOS.map((c) => c.ruta).sort()).toEqual([...delSprint].sort());
   });

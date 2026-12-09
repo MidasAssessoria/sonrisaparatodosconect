@@ -19,6 +19,7 @@ import { MENSAJES_ARCHIVOS } from './restricciones/archivos.js';
 import { MENSAJES_CATALOGOS } from './restricciones/catalogos.js';
 import { MENSAJES_COLA } from './restricciones/cola.js';
 import { MENSAJES_LIMITES, MENSAJES_LIMITES_COLUMNAS } from './restricciones/limites.js';
+import { MENSAJES_ODONTOGRAMA_GLOBAL } from './restricciones/odontograma.js';
 import { MENSAJES_PACIENTES, MENSAJES_PACIENTES_COLUMNAS } from './restricciones/pacientes.js';
 import { MENSAJES_PERSONAL } from './restricciones/personal.js';
 import { MENSAJES_PROFESIONALES } from './restricciones/profesionales.js';
@@ -173,6 +174,9 @@ const MENSAJES_RESTRICCION: Record<string, (error: ErrorPostgres) => ErrorApi> =
   // Sprint 5: agenda (0031–0032). Las rutas de agenda traducen antes con su contexto
   // (`errorDeAgenda`, que sabe si la sede es la de un turno); esto es la red.
   ...MENSAJES_AGENDA_GLOBAL,
+  // Sprint 6: odontograma (0033–0034). Las rutas del odontograma traducen antes con su contexto
+  // (`errorDeOdontograma`, que arma el 409 con `actual`); esto es la red.
+  ...MENSAJES_ODONTOGRAMA_GLOBAL,
   sede_nombre_unico: () => errores.conflicto('Ya hay una sede con ese nombre. Elegí otro nombre.'),
   sillon_nombre_unico: () =>
     errores.conflicto('Esa sede ya tiene un sillón activo con ese nombre. Elegí otro nombre.'),

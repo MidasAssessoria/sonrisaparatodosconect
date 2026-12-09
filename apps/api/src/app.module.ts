@@ -7,6 +7,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { BaseModule } from './base/base.module.js';
 import { CatalogosModule } from './catalogos/catalogos.module.js';
 import { ContextoModule } from './contexto/contexto.module.js';
+import { OdontogramaModule } from './odontograma/odontograma.module.js';
 import { PacientesModule } from './pacientes/pacientes.module.js';
 import { PersonalModule } from './personal/personal.module.js';
 import { ProfesionalesModule } from './profesionales/profesionales.module.js';
@@ -30,6 +31,7 @@ import { SesionModule } from './sesion/sesion.module.js';
     PacientesModule,
     AnamnesisModule,
     AgendaModule,
+    OdontogramaModule,
   ],
 })
 export class AppModule {}
